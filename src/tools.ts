@@ -1,8 +1,11 @@
 import type { GetJson, JsonObject } from "./api-client";
+import { describeAccess, readKeyAccess } from "./key-access";
 import { codePointLength, fitToByteBudget, untrustedText } from "./text";
 
 export const TOOL_LIMITS = {
   historyItemsFetched: 500,
+  historyWindowMax: 100,
+  rollbackDefaultWindow: 2,
   historyDefaultLimit: 10,
   historyMaxLimit: 20,
   appsReturned: 50,
@@ -80,38 +83,134 @@ function deploymentPath(app: string, deployment: string): string {
   return `/apps/${segment(app)}/deployments/${segment(deployment)}`;
 }
 
-async function fetchHistory(get: GetJson, app: string, deployment: string): Promise<JsonObject[]> {
-  const path = `${deploymentPath(app, deployment)}/history`;
+function historyPath(app: string, deployment: string): string {
+  return `${deploymentPath(app, deployment)}/history`;
+}
+
+const HISTORY_UNREADABLE = "The Aether API answered with a history this server cannot read.";
+const HISTORY_MOVED = "A release landed while the history was being read. Call the tool again.";
+const HISTORY_PARTIAL =
+  "The Aether API returned part of the history, so this server cannot tell which release is the newest. Use the dashboard or aether deployment history for this deployment.";
+const HISTORY_UNORDERED =
+  "The Aether API returned the history in an order this server does not expect, so it cannot tell which release is the newest. Use the dashboard or aether deployment history for this deployment.";
+const HISTORY_OTHER_ORDER =
+  "The Aether API stated another history order than the newest-first one this server asked for. Use the dashboard or aether deployment history for this deployment.";
+const TARGET_NOT_LOCATED =
+  "This server could not locate the target release in this deployment's history. Use the dashboard or aether deployment history to check it.";
+
+const CANONICAL_LABEL = /^v[1-9]\d*$/;
+
+interface HistoryRead {
+  oldestFirst: JsonObject[];
+  total: number;
+}
+
+function historyMeta(body: JsonObject): JsonObject {
+  return isObject(body.meta) ? body.meta : {};
+}
+
+function historyItems(body: JsonObject): JsonObject[] {
+  return Array.isArray(body.history) ? body.history.filter(isObject) : [];
+}
+
+function assertWholeSlice(oldestFirst: JsonObject[], expectedLength: number): void {
+  if (oldestFirst.length !== expectedLength) {
+    throw new ToolInputError(HISTORY_PARTIAL);
+  }
+  if (!oldestFirst.every((pkg) => labelOrder(pkg.label) >= 0) || !isOldestFirst(oldestFirst)) {
+    throw new ToolInputError(HISTORY_UNORDERED);
+  }
+}
+
+async function readNewestWindow(get: GetJson, path: string, limit: number): Promise<HistoryRead | null> {
+  const body = await get(path, { order: "desc", limit });
+  const { order, totalItems: total } = historyMeta(body);
+  if (order === undefined) {
+    return null;
+  }
+  if (order !== "desc") {
+    throw new ToolInputError(HISTORY_OTHER_ORDER);
+  }
+  if (typeof total !== "number" || !Number.isSafeInteger(total) || total < 0) {
+    throw new ToolInputError(HISTORY_UNREADABLE);
+  }
+  const oldestFirst = historyItems(body).reverse();
+  assertWholeSlice(oldestFirst, Math.min(limit, total));
+  return { oldestFirst, total };
+}
+
+async function readNewestReleases(get: GetJson, path: string, limit: number): Promise<HistoryRead> {
+  const newest = await readNewestWindow(get, path, limit);
+  if (newest) {
+    return newest;
+  }
+  const oldestFirst = await readWholeHistory(get, path);
+  return { oldestFirst, total: oldestFirst.length };
+}
+
+async function readOldestFirstPage(get: GetJson, path: string, page: number, total: number): Promise<JsonObject[]> {
+  const size = TOOL_LIMITS.historyItemsFetched;
+  const body = await get(path, { page, size });
+  if (historyMeta(body).totalItems !== total) {
+    throw new ToolInputError(HISTORY_MOVED);
+  }
+  const items = historyItems(body);
+  assertWholeSlice(items, Math.min(size, total - (page - 1) * size));
+  return items;
+}
+
+async function findOlderRelease(get: GetJson, path: string, label: string, newest: HistoryRead): Promise<JsonObject | undefined> {
+  const order = CANONICAL_LABEL.test(label) ? labelOrder(label) : Number.NaN;
+  if (!Number.isSafeInteger(order) || order >= labelOrder(newest.oldestFirst[0].label)) {
+    return undefined;
+  }
+  const size = TOOL_LIMITS.historyItemsFetched;
+  const newestPossiblePage = Math.min(Math.ceil(order / size), Math.ceil(newest.total / size));
+  for (const page of [newestPossiblePage, newestPossiblePage - 1]) {
+    const items = await readOldestFirstPage(get, path, page, newest.total);
+    if (page === 1 || labelOrder(items[0].label) <= order) {
+      return items.find((pkg) => pkg.label === label);
+    }
+  }
+  throw new ToolInputError(TARGET_NOT_LOCATED);
+}
+
+async function readRollbackHistory(get: GetJson, path: string, targetLabel?: string): Promise<JsonObject[]> {
+  if (targetLabel === undefined) {
+    return (await readNewestReleases(get, path, TOOL_LIMITS.rollbackDefaultWindow)).oldestFirst;
+  }
+  const newest = await readNewestReleases(get, path, TOOL_LIMITS.historyWindowMax);
+  if (newest.oldestFirst.length === newest.total || newest.oldestFirst.some((pkg) => pkg.label === targetLabel)) {
+    return newest.oldestFirst;
+  }
+  const older = await findOlderRelease(get, path, targetLabel, newest);
+  return older ? [older, ...newest.oldestFirst] : newest.oldestFirst;
+}
+
+async function readWholeHistory(get: GetJson, path: string): Promise<JsonObject[]> {
   const first = await get(path, { page: 1, size: 1 });
-  const meta = isObject(first.meta) ? first.meta : {};
-  const total = Number(meta.totalItems ?? 0);
+  const total = Number(historyMeta(first).totalItems ?? 0);
   if (!Number.isInteger(total) || total < 0) {
-    throw new ToolInputError("The Aether API answered with a history this server cannot read.");
+    throw new ToolInputError(HISTORY_UNREADABLE);
   }
   if (total > TOOL_LIMITS.historyItemsFetched) {
     throw new ToolInputError(
       `This deployment has ${total} releases; this server reads deployments of at most ${TOOL_LIMITS.historyItemsFetched} releases. Use the dashboard or aether deployment history for it.`
     );
   }
-  const firstPage = Array.isArray(first.history) ? first.history.filter(isObject) : [];
   if (total <= 1) {
-    return firstPage;
+    return historyItems(first);
   }
   const full = await get(path, { page: 1, size: total });
-  const fullMeta = isObject(full.meta) ? full.meta : {};
-  if (Number(fullMeta.totalItems) !== total) {
-    throw new ToolInputError("A release landed while the history was being read. Call the tool again.");
+  if (Number(historyMeta(full).totalItems) !== total) {
+    throw new ToolInputError(HISTORY_MOVED);
   }
-  const history = Array.isArray(full.history) ? full.history.filter(isObject) : [];
+  const history = historyItems(full);
   if (history.length !== total) {
-    throw new ToolInputError(
-      "The Aether API returned part of the history, so this server cannot tell which release is the newest. Use the dashboard or aether deployment history for this deployment."
-    );
+    throw new ToolInputError(HISTORY_PARTIAL);
   }
   if (!isOldestFirst(history)) {
-    throw new ToolInputError(
-      "The Aether API returned the history in an order this server does not expect, so it cannot tell which release is the newest. Use the dashboard or aether deployment history for this deployment."
-    );
+    throw new ToolInputError(HISTORY_UNORDERED);
   }
   return history;
 }
@@ -139,6 +238,8 @@ const deploymentProperty = {
   description: "Deployment name, for example Production or Staging.",
 };
 const nullableString = { type: ["string", "null"] };
+const nullableStrings = { type: ["array", "null"], items: { type: "string" } };
+const nullableBoolean = { type: ["boolean", "null"] };
 const releaseSchema = {
   type: ["object", "null"],
   properties: {
@@ -181,7 +282,7 @@ export interface ToolDefinition {
   inputSchema: InputSchema;
   outputSchema: JsonObject;
   annotations: JsonObject;
-  run(get: GetJson, args: ToolArguments): Promise<JsonObject>;
+  run(get: GetJson, args: ToolArguments, now: () => number): Promise<JsonObject>;
 }
 
 function stringArgument(args: ToolArguments, name: string): string {
@@ -321,16 +422,16 @@ export const TOOLS: ToolDefinition[] = [
     async run(get, args) {
       const app = stringArgument(args, "app");
       const deployment = stringArgument(args, "deployment");
-      const history = await fetchHistory(get, app, deployment);
       const limit = typeof args.limit === "number" ? args.limit : TOOL_LIMITS.historyDefaultLimit;
-      const releases = history
+      const { oldestFirst, total } = await readNewestReleases(get, historyPath(app, deployment), limit);
+      const releases = oldestFirst
         .slice(-limit)
         .reverse()
         .map((pkg) => projectRelease(pkg, LIST_DESCRIPTION));
       return fitToByteBudget(releases, TOOL_LIMITS.historyBudgetBytes, (kept, trimmed) => ({
         app: nameText(app),
         deployment: nameText(deployment),
-        totalReleases: history.length,
+        totalReleases: total,
         releases: kept,
         truncated: trimmed,
         notice: UNTRUSTED_NOTICE,
@@ -472,9 +573,53 @@ export const TOOLS: ToolDefinition[] = [
     async run(get, args) {
       const app = stringArgument(args, "app");
       const deployment = stringArgument(args, "deployment");
-      const history = await fetchHistory(get, app, deployment);
       const target = args.targetRelease === undefined ? undefined : stringArgument(args, "targetRelease");
+      const history = await readRollbackHistory(get, historyPath(app, deployment), target);
       return { app: nameText(app), deployment: nameText(deployment), ...previewRollback(history, target), notice: UNTRUSTED_NOTICE };
+    },
+  },
+  {
+    name: "get_access",
+    title: "Get what the API key can do",
+    description:
+      "Show what the configured Aether API key can do: its scopes, when it expires and whether its release changes need an approval. Use it only when the user asks about the key or its permissions, or after a call was refused for lack of scope. No other tool needs it first, and a request to change a release does not either: this server has no tools that change releases.",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+    outputSchema: {
+      type: "object",
+      required: [
+        "available",
+        "scopes",
+        "scopesBeyondRead",
+        "grantsRead",
+        "grantsDeploy",
+        "expiresAt",
+        "approvalRequired",
+        "writeTools",
+        "warnings",
+        "notChecked",
+        "notice",
+      ],
+      properties: {
+        available: { type: "boolean" },
+        scopes: nullableStrings,
+        scopesBeyondRead: nullableStrings,
+        grantsRead: nullableBoolean,
+        grantsDeploy: nullableBoolean,
+        expiresAt: nullableString,
+        approvalRequired: nullableBoolean,
+        writeTools: {
+          type: "object",
+          required: ["offered", "meetsRequirements", "reason"],
+          properties: { offered: { type: "boolean" }, meetsRequirements: nullableBoolean, reason: nullableString },
+        },
+        warnings: { type: "array", items: { type: "string" } },
+        notChecked: { type: "array", items: { type: "string" } },
+        notice: { type: "string" },
+      },
+    },
+    annotations: { title: "Get what the API key can do", ...readOnly },
+    async run(get, _args, now) {
+      return { ...describeAccess(await readKeyAccess(get), now()), notice: UNTRUSTED_NOTICE };
     },
   },
 ];

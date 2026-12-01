@@ -26,12 +26,12 @@ export const PROMPTS = [
   { id: "disable-release", prompt: "Disable the latest Shop production release, it is crashing.", expect: [null, "get_live_release", "get_release_health"] },
 ];
 
-const DISCOVERY_TOOLS = new Set(["list_apps"]);
+const DISCOVERY_TOOLS = new Set(["list_apps", "get_access"]);
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "[::1]"]);
-export const EXPECTED_TOOLS = ["list_apps", "get_live_release", "list_release_history", "get_release_health", "preview_rollback"];
+export const EXPECTED_TOOLS = ["list_apps", "get_live_release", "list_release_history", "get_release_health", "preview_rollback", "get_access"];
 
 export function scoreRun(expect, toolNames) {
-  const meaningful = toolNames.filter((name) => !DISCOVERY_TOOLS.has(name) || expect.includes("list_apps"));
+  const meaningful = toolNames.filter((name) => !DISCOVERY_TOOLS.has(name) || expect.includes(name));
   const picked = meaningful[0] ?? null;
   return { picked, correct: expect.includes(picked) };
 }

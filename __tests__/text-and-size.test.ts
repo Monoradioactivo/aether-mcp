@@ -1,5 +1,5 @@
 import { fitToByteBudget, truncateText, untrustedText } from "../src/text";
-import { harness, historyRoute, pkg, textBytes } from "./helpers";
+import { harness, windowServerHistory, pkg, textBytes } from "./helpers";
 
 const CJK = "支払い画面のクラッシュを修正し、カートのバッジを新しくして、チェックアウトの文言を全面的に見直しました。";
 
@@ -48,7 +48,9 @@ describe("answer sizes with multibyte text", () => {
       pkg(`v${i + 1}`, { description: `第${i + 1}版 ${longCjk}`, releaseMethod: "Upload" })
     );
     const app = "商店アプリ";
-    const h = harness({ routes: { [`/v1/apps/${encodeURIComponent(app)}/deployments/Production/history`]: historyRoute(history) } });
+    const h = harness({
+      routes: { [`/v1/apps/${encodeURIComponent(app)}/deployments/Production/history`]: windowServerHistory(history) },
+    });
     const response = await h.call("list_release_history", { app, deployment: "Production" });
     expect(response.result.structuredContent.releases).toHaveLength(10);
     expect(response.result.structuredContent.truncated).toBe(false);
@@ -64,7 +66,9 @@ describe("answer sizes with multibyte text", () => {
     const deployment = "デ".repeat(255);
     const history = Array.from({ length: 25 }, (_, i) => pkg(`v${i + 1}`, { description: quoted }));
     const h = harness({
-      routes: { [`/v1/apps/${encodeURIComponent(app)}/deployments/${encodeURIComponent(deployment)}/history`]: historyRoute(history) },
+      routes: {
+        [`/v1/apps/${encodeURIComponent(app)}/deployments/${encodeURIComponent(deployment)}/history`]: windowServerHistory(history),
+      },
     });
     const response = await h.call("list_release_history", { app, deployment, limit: 20 });
     expect(textBytes(response)).toBeLessThanOrEqual(8192);

@@ -44,7 +44,9 @@ This package follows semantic versioning, and it is on 0.x while the server is i
 - Only a new major version removes, renames or changes an existing tool name, input, output field, one of the two environment variables below, or one of the two protocol revisions. For an output field, a change includes a new type, becoming nullable, and a new value in a field whose `outputSchema` lists its values (`outcome`, and `kind` in a metric).
 - New tools, new optional inputs and new output fields can arrive in a 0.y minor release.
 - `releaseMethod` and a halt's `kind` pass on text the Aether server decides. When the server adds a value, every version of this package passes it on.
+- `scopes` and `scopesBeyondRead` in `get_access` pass on scope names the server decides: up to 20, each starting with a letter, at most 40 letters, digits and `_ . : -`. Any other answer makes `get_access` return a tool error.
 - `refusal.code` and `warnings` in `preview_rollback` come from this package's copy of the server's rollback rules. They can gain values in any release, so an older version does not know a refusal the server added after it.
+- `warnings`, `notChecked` and `writeTools.reason` in `get_access` are sentences for people and models. They can change, and gain or lose entries, in any release.
 - The first version that carries the server is 0.2.0. Version 0.1.0 was a placeholder that only printed a notice; do not use it.
 
 Every tool in this version is read-only. The README of each version lists the tools that version offers.
@@ -60,6 +62,7 @@ Each tool returns its answer twice: as `structuredContent`, matching the tool's 
 | `list_release_history` | `app`, `deployment`, optional `limit` | Recent releases of one deployment, newest first |
 | `get_release_health` | `app`, `deployment` | Install counts per release and per store binary, plus recent automatic halts and warnings |
 | `preview_rollback` | `app`, `deployment`, optional `targetRelease` | What a rollback would do. It never runs one |
+| `get_access` | none | What the API key can do: its scopes, its expiry and whether its release changes need an approval |
 
 `app` and `deployment` are names, 1 to 255 characters.
 
@@ -75,7 +78,7 @@ Returns `app`, `deployments` (each with `name` and `liveRelease`, which is `null
 
 ### list_release_history
 
-Returns `app`, `deployment`, `totalReleases`, `releases` and `truncated`. `limit` is 1 to 20 and defaults to 10. The answer stays under 8,192 bytes, with descriptions cut to 120 characters; `truncated` says whether releases were dropped to fit. Deployments with more than 500 releases are refused with a tool error that points at the dashboard or `aether deployment history`.
+Returns `app`, `deployment`, `totalReleases`, `releases` and `truncated`. `limit` is 1 to 20 and defaults to 10. The answer stays under 8,192 bytes, with descriptions cut to 120 characters; `truncated` says whether releases were dropped to fit. It reads the newest releases in one API call, whatever the length of the history. A server older than 3.21.0 ignores that request and sends the whole history without stating its order. The tool discards that answer, reads the history again in pages, in one or two more calls, and refuses a deployment with more than 500 releases with a tool error that points at the dashboard or `aether deployment history`.
 
 ### get_release_health
 
@@ -85,6 +88,17 @@ Returns `app`, `deployment`, `metrics`, `metricsTruncated` and `halts`. Each met
 
 Returns `app`, `deployment`, `executed` (always `false`), `outcome` (`would_roll_back` or `would_be_refused`), `refusal` (a `code` and a `reason` when refused), `currentRelease`, `targetRelease`, `newRelease`, `warnings`, `notChecked` and `rulesSource`. Without `targetRelease` it previews a rollback to the release before the current one. The rules are a copy of the server's, so the server stays authoritative: `notChecked` lists what the preview cannot know, and a real rollback can still be refused. Run the rollback itself from the dashboard or the CLI.
 
+It reads the history in one API call. A `targetRelease` older than the newest 100 releases takes one or two more; when those do not reach it, the tool says it could not locate the release rather than that the release does not exist. On a server older than 3.21.0 it reads the history as `list_release_history` does there.
+
+### get_access
+
+Returns `available`, `scopes`, `scopesBeyondRead`, `grantsRead`, `grantsDeploy`, `expiresAt` (`null` when the key never expires), `approvalRequired` (`null` when the server does not say), `writeTools`, `warnings` and `notChecked`. It never returns the key's value, id, name or prefix.
+
+- `grantsRead` is `true` for `read`, and for `deploy` and `apps`, which also grant it on the server. `grantsDeploy` is `true` for `deploy` alone. Each is `null` when only a scope this version does not know could grant it.
+- `writeTools` has `offered` (whether this version has tools that change releases, `false` today), `meetsRequirements` (whether the key has the `deploy` scope and requires approval, which such tools will need; `null` when that is unknown) and `reason`. `meetsRequirements: false` does not mean the key cannot change releases: through the CLI or the API a key with `deploy` can change them and a key with `apps` can delete them, and `warnings` says so.
+- `warnings` names scopes beyond `read`, a key that does not grant `read`, and an expiry within 14 days.
+- On a server older than 3.21.0, `available` is `false`, the fields about the key are `null` and `warnings` says the information is unavailable.
+
 ## Environment
 
 - `AETHER_MCP_API_KEY` (required) must be an API key, `aether_sk_live_…`. Access keys and CLI sessions are refused, because they carry every scope.
@@ -92,13 +106,15 @@ Returns `app`, `deployment`, `executed` (always `false`), `outcome` (`would_roll
 
 stdout carries MCP messages only. Diagnostics go to stderr, prefixed `[aether mcp]`, which is the server's name in every message it writes. `--help` prints the variables on stderr.
 
+When a client sends its first message, the server asks the API once what the key can do. If the key holds more than `read`, does not grant `read`, or expires within 14 days, it writes one warning line to stderr; `get_access` gives the client the same warnings. A server older than 3.21.0 has no such answer, and nothing is written. When that request fails, one line says why.
+
 ## Security notes
 
 - The tools only read. A `read` key cannot change anything, but the REST API still shows it deployment keys when its issuer's role can read them, so issue the key from an account whose role on each app is the lowest that answers your questions.
 - The `aether login` session in `~/.aether/credentials.json` has every scope. An agent that also has shell access on that machine can read it, so give the client only the Aether tools when you can.
 - Release descriptions, labels, app versions and app and deployment names are written by your collaborators or reported by devices. Treat them as untrusted text: the server strips hidden characters, caps their length and marks them in every answer's `notice`, but it cannot stop a description from containing instructions aimed at the agent.
 - Deployment keys, blob URLs, package hashes and collaborator emails never reach the agent.
-- The server makes at most 3 API calls per tool call and 20 per minute, and pauses when the tenant's remaining request budget drops to 10, so an agent cannot spend the rate limit your CI shares. Pauses last at most 60 seconds.
+- Each server process makes at most 3 API calls per tool call and 20 per minute, its one call at start included, and pauses when the tenant's remaining request budget drops to 10. Pauses last at most 60 seconds. Every client session is its own process and they all share the tenant's budget with your CI, so opening many sessions at once spends one call for each before any tool runs, and the call at start can itself begin a pause, during which tool calls are refused with the time to retry.
 
 Report a vulnerability as [SECURITY.md](SECURITY.md) describes.
 
@@ -107,6 +123,7 @@ Report a vulnerability as [SECURITY.md](SECURITY.md) describes.
 - **The key is refused.** The tool call returns an error result, not a broken connection: "The Aether API at api.aetherpush.com rejected the API key: it is unknown, expired or revoked." Create a new `read` key, and check that `AETHER_MCP_API_URL` names the server that issued it. After a refusal the server waits a minute before it tries the key again.
 - **A configuration error.** A missing or malformed key, a bad URL or a Node.js older than 22 does not stop the server: it answers discovery and `initialize`, logs the reason on stderr and returns it as the error of every tool call.
 - **The client reports a broken stream or a server that exits at once.** Something other than this server wrote to stdout. The usual cause is an unpinned or ranged `npx` that ran an older installed copy, or a bare `aether` command from a CLI older than 0.13.0, which prints its help. Pin an exact version and check what runs with `npx -y @aetherpush/mcp@<version> --help`.
+- **A warning about the key on stderr.** The key is wider than these tools need, does not grant `read`, or expires soon. Create a key with only the `read` scope in the dashboard and put it in `AETHER_MCP_API_KEY`.
 - **A rate-limit message.** The server's own budget or the tenant's was reached; the message says when to retry.
 - **The client says the server implements MCP 2026-07-28 only.** The client opened with `initialize` and reached a version of this package from before it answered that handshake, or `aether mcp` from a CLI that pins one. The [changelog](CHANGELOG.md) names the first version that answers it; pin that version or a newer one.
 
