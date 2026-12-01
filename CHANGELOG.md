@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.0](https://github.com/Monoradioactivo/aether-mcp/compare/v0.3.0...v0.4.0) (2026-12-01)
+
+
+### Features
+
+* **tools:** add get_access and read release history newest first ([#20](https://github.com/Monoradioactivo/aether-mcp/issues/20)) ([a2c630b](https://github.com/Monoradioactivo/aether-mcp/commit/a2c630b4521c45de0d8c49354d7ec37c262e4004))
+
 ## [0.3.0](https://github.com/Monoradioactivo/aether-mcp/compare/v0.2.1...v0.3.0) (2026-11-28)
 
 
