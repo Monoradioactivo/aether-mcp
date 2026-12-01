@@ -73,16 +73,39 @@ export function pkg(label: string, extra: Record<string, unknown> = {}): Record<
   };
 }
 
-export function historyRoute(history: Record<string, unknown>[]): Route {
+function historyPage(url: URL, history: Record<string, unknown>[]): Response {
+  const page = Number(url.searchParams.get("page"));
+  const size = Number(url.searchParams.get("size"));
+  const slice = history.slice((page - 1) * size, (page - 1) * size + size);
+  return jsonResponse(200, {
+    history: slice,
+    meta: { totalItems: history.length, itemsPerPage: size, currentPage: page, totalPages: Math.ceil(history.length / size) || 1 },
+  });
+}
+
+export function olderServerHistory(history: Record<string, unknown>[]): Route {
+  return (url) => (url.searchParams.has("page") ? historyPage(url, history) : jsonResponse(200, { history }));
+}
+
+export function windowServerHistory(history: Record<string, unknown>[]): Route {
   return (url) => {
-    const page = Number(url.searchParams.get("page"));
-    const size = Number(url.searchParams.get("size"));
-    const slice = history.slice((page - 1) * size, (page - 1) * size + size);
+    if (url.searchParams.has("page")) {
+      return historyPage(url, history);
+    }
+    const order = url.searchParams.get("order");
+    const limit = Number(url.searchParams.get("limit"));
+    if (order !== "desc" || !(limit >= 1 && limit <= 100)) {
+      return jsonResponse(400, { code: "malformed_request" });
+    }
     return jsonResponse(200, {
-      history: slice,
-      meta: { totalItems: history.length, itemsPerPage: size, currentPage: page, totalPages: Math.ceil(history.length / size) || 1 },
+      history: [...history].reverse().slice(0, limit),
+      meta: { order, limit, totalItems: history.length },
     });
   };
+}
+
+export function releases(from: number, to: number): Record<string, unknown>[] {
+  return Array.from({ length: to - from + 1 }, (_, i) => pkg(`v${from + i}`));
 }
 
 export function textBytes(response: any): number {

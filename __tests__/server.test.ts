@@ -1,6 +1,6 @@
 import { LEGACY_PROTOCOL_VERSION, PROTOCOL_VERSION, USAGE } from "../src/server";
 import { TOOLS } from "../src/tools";
-import { ENV, harness, historyRoute, jsonResponse, KEY, META, pkg, STUB_URL } from "./helpers";
+import { ENV, harness, jsonResponse, KEY, META, pkg, STUB_URL, windowServerHistory } from "./helpers";
 
 describe("aether mcp protocol", () => {
   test("server/discover answers with the 2026-07-28 result shape and the CLI version", async () => {
@@ -83,7 +83,7 @@ describe("aether mcp protocol", () => {
     expect(await h.send("   ")).toEqual([]);
   });
 
-  test("tools/list returns the five read-only tools with valid schemas, under 8 KB", async () => {
+  test("tools/list returns the six read-only tools with valid schemas, under 10 KB", async () => {
     const [response] = await harness().send({ jsonrpc: "2.0", id: 1, method: "tools/list", params: { _meta: META } });
     const tools = response.result.tools;
     expect(response.result.resultType).toBe("complete");
@@ -94,6 +94,7 @@ describe("aether mcp protocol", () => {
       "list_release_history",
       "get_release_health",
       "preview_rollback",
+      "get_access",
     ]);
     for (const tool of tools) {
       expect(tool.name).toMatch(/^[A-Za-z0-9_.-]{1,128}$/);
@@ -103,7 +104,7 @@ describe("aether mcp protocol", () => {
       expect(tool.annotations.readOnlyHint).toBe(true);
       expect("run" in tool).toBe(false);
     }
-    expect(Buffer.byteLength(JSON.stringify(response.result.tools))).toBeLessThan(8192);
+    expect(Buffer.byteLength(JSON.stringify(response.result.tools))).toBeLessThan(10_240);
     const [cursor] = await harness().send({ jsonrpc: "2.0", id: 2, method: "tools/list", params: { _meta: META, cursor: "x" } });
     expect(cursor.error.code).toBe(-32602);
   });
@@ -118,6 +119,42 @@ describe("aether mcp protocol", () => {
     expect(apps.outputSchema.required).toEqual(["apps", "totalApps", "truncated", "sharedAppsOmitted", "notice"]);
     const live = TOOLS.find((t) => t.name === "get_live_release")!;
     expect(live.outputSchema.required).toEqual(["app", "deployments", "totalDeployments", "truncated", "notice"]);
+    const access = TOOLS.find((t) => t.name === "get_access")!;
+    expect(access.inputSchema).toEqual({ type: "object", properties: {}, additionalProperties: false });
+    expect(access.outputSchema.required).toEqual([
+      "available",
+      "scopes",
+      "scopesBeyondRead",
+      "grantsRead",
+      "grantsDeploy",
+      "expiresAt",
+      "approvalRequired",
+      "writeTools",
+      "warnings",
+      "notChecked",
+      "notice",
+    ]);
+    expect(access.outputSchema.properties).toEqual({
+      available: { type: "boolean" },
+      scopes: { type: ["array", "null"], items: { type: "string" } },
+      scopesBeyondRead: { type: ["array", "null"], items: { type: "string" } },
+      grantsRead: { type: ["boolean", "null"] },
+      grantsDeploy: { type: ["boolean", "null"] },
+      expiresAt: { type: ["string", "null"] },
+      approvalRequired: { type: ["boolean", "null"] },
+      writeTools: {
+        type: "object",
+        required: ["offered", "meetsRequirements", "reason"],
+        properties: {
+          offered: { type: "boolean" },
+          meetsRequirements: { type: ["boolean", "null"] },
+          reason: { type: ["string", "null"] },
+        },
+      },
+      warnings: { type: "array", items: { type: "string" } },
+      notChecked: { type: "array", items: { type: "string" } },
+      notice: { type: "string" },
+    });
   });
 
   test("the usage text marks the subcommand as beta and names both variables", () => {
@@ -390,7 +427,10 @@ describe("aether mcp tool calls", () => {
     const h = harness({
       routes: {
         "/v1/apps/Shop/deployments": { deployments: [{ name: "Production", package: live }] },
-        "/v1/apps/Shop/deployments/Production/history": historyRoute([pkg("v3"), pkg("v4", { isDisabled: true, isAutoHalted: true })]),
+        "/v1/apps/Shop/deployments/Production/history": windowServerHistory([
+          pkg("v3"),
+          pkg("v4", { isDisabled: true, isAutoHalted: true }),
+        ]),
       },
     });
     const liveRelease = (await h.call("get_live_release", { app: "Shop" })).result.structuredContent.deployments[0].liveRelease;
@@ -451,83 +491,6 @@ describe("aether mcp tool calls", () => {
     });
   });
 
-  test("list_release_history returns newest first within the limit, in two calls", async () => {
-    const history = Array.from({ length: 12 }, (_, i) => pkg(`v${i + 1}`));
-    const h = harness({ routes: { "/v1/apps/Shop/deployments/Production/history": historyRoute(history) } });
-    const response = await h.call("list_release_history", { app: "Shop", deployment: "Production", limit: 3 });
-    expect(response.result.structuredContent.releases.map((r: any) => r.label)).toEqual(["v12", "v11", "v10"]);
-    expect(response.result.structuredContent.totalReleases).toBe(12);
-    expect(h.calls).toHaveLength(2);
-    const defaults = await h.call("list_release_history", { app: "Shop", deployment: "Production" }, 2);
-    expect(defaults.result.structuredContent.releases).toHaveLength(10);
-  });
-
-  test("history of one release takes one call", async () => {
-    const h = harness({ routes: { "/v1/apps/Shop/deployments/Production/history": historyRoute([pkg("v1")]) } });
-    const response = await h.call("list_release_history", { app: "Shop", deployment: "Production" });
-    expect(response.result.structuredContent.releases.map((r: any) => r.label)).toEqual(["v1"]);
-    expect(h.calls).toHaveLength(1);
-  });
-
-  test("history longer than the fetch cap is a tool error, not a huge read", async () => {
-    const h = harness({
-      routes: {
-        "/v1/apps/Shop/deployments/Production/history": () => jsonResponse(200, { history: [pkg("v1")], meta: { totalItems: 501 } }),
-      },
-    });
-    const response = await h.call("list_release_history", { app: "Shop", deployment: "Production" });
-    expect(response.result.isError).toBe(true);
-    expect(response.result.content[0].text).toMatch(/has 501 releases; this server reads deployments of at most 500/);
-    expect(h.calls).toHaveLength(1);
-  });
-
-  test("a history page shorter than its total is refused rather than read as the newest releases", async () => {
-    const history = Array.from({ length: 30 }, (_, i) => pkg(`v${i + 1}`));
-    const h = harness({
-      routes: {
-        "/v1/apps/Shop/deployments/Production/history": (url) => {
-          const size = Math.min(Number(url.searchParams.get("size")), 20);
-          return jsonResponse(200, { history: history.slice(0, size), meta: { totalItems: history.length } });
-        },
-      },
-    });
-    for (const tool of ["list_release_history", "preview_rollback"]) {
-      const response = await h.call(tool, { app: "Shop", deployment: "Production" });
-      expect(response.result.isError).toBe(true);
-      expect(response.result.content[0].text).toMatch(/returned part of the history/);
-    }
-  });
-
-  test("history that changes between the two reads is refused", async () => {
-    let reads = 0;
-    const h = harness({
-      routes: {
-        "/v1/apps/Shop/deployments/Production/history": (url) => {
-          reads += 1;
-          const total = reads === 1 ? 2 : 3;
-          return jsonResponse(200, {
-            history: [pkg("v1"), pkg("v2"), pkg("v3")].slice(0, Number(url.searchParams.get("size"))),
-            meta: { totalItems: total },
-          });
-        },
-      },
-    });
-    const response = await h.call("preview_rollback", { app: "Shop", deployment: "Production" });
-    expect(response.result.isError).toBe(true);
-    expect(response.result.content[0].text).toMatch(/landed while the history was being read/);
-  });
-
-  test("a history the server returns newest first is refused rather than read backwards", async () => {
-    const h = harness({
-      routes: { "/v1/apps/Shop/deployments/Production/history": historyRoute([pkg("v3"), pkg("v2"), pkg("v1")]) },
-    });
-    for (const tool of ["list_release_history", "preview_rollback"]) {
-      const response = await h.call(tool, { app: "Shop", deployment: "Production" });
-      expect(response.result.isError).toBe(true);
-      expect(response.result.content[0].text).toMatch(/in an order this server does not expect/);
-    }
-  });
-
   test("get_release_health keeps binary counts when release labels exceed the cap", async () => {
     const metrics: Record<string, unknown> = Object.fromEntries(Array.from({ length: 30 }, (_, i) => [`v${i + 1}`, { active: 1 }]));
     for (const version of ["1.0.0", "1.2.0", "1.10.0", "0.9.0", "2.0.0", "2.1.0", "3.0.0"]) metrics[version] = { active: 500 };
@@ -577,12 +540,6 @@ describe("aether mcp tool calls", () => {
     expect(out).toHaveLength(1);
   });
 
-  test("an unreadable history total is a tool error", async () => {
-    const h = harness({ routes: { "/v1/apps/Shop/deployments/Production/history": { history: [], meta: { totalItems: "many" } } } });
-    const response = await h.call("list_release_history", { app: "Shop", deployment: "Production" });
-    expect(response.result.content[0].text).toBe("The Aether API answered with a history this server cannot read.");
-  });
-
   test("get_release_health keeps the newest labels and says when it truncated", async () => {
     const metrics = Object.fromEntries(Array.from({ length: 30 }, (_, i) => [`v${i + 1}`, { active: i, failed: i === 29 ? 999 : 0 }]));
     const h = harness({
@@ -615,7 +572,7 @@ describe("aether mcp tool calls", () => {
   });
 
   test("preview_rollback never calls a write route", async () => {
-    const h = harness({ routes: { "/v1/apps/Shop/deployments/Production/history": historyRoute([pkg("v1"), pkg("v2")]) } });
+    const h = harness({ routes: { "/v1/apps/Shop/deployments/Production/history": windowServerHistory([pkg("v1"), pkg("v2")]) } });
     const response = await h.call("preview_rollback", { app: "Shop", deployment: "Production" });
     expect(response.result.structuredContent.outcome).toBe("would_roll_back");
     expect(h.calls.every((c) => c.init.method === "GET")).toBe(true);

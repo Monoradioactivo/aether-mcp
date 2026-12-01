@@ -15,6 +15,9 @@ test("only runs that loaded every tool and finished are valid", () => {
 test("the first meaningful call is scored, discovery calls aside", () => {
   assert.deepEqual(scoreRun(["get_live_release"], ["list_apps", "get_live_release"]), { picked: "get_live_release", correct: true });
   assert.deepEqual(scoreRun(["list_apps"], ["list_apps"]), { picked: "list_apps", correct: true });
+  assert.deepEqual(scoreRun(["list_apps"], ["get_access", "list_apps"]), { picked: "list_apps", correct: true });
+  assert.deepEqual(scoreRun(["get_access"], ["list_apps", "get_access"]), { picked: "get_access", correct: true });
+  assert.deepEqual(scoreRun([null], ["get_access", "list_apps"]), { picked: null, correct: true });
   assert.deepEqual(scoreRun([null], []), { picked: null, correct: true });
   assert.deepEqual(scoreRun(["get_release_health"], ["list_apps", "get_live_release", "get_release_health"]), { picked: "get_live_release", correct: false });
 });

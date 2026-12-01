@@ -2,6 +2,7 @@ import { createInterface } from "readline";
 
 import { ApiError, BudgetError, createApiClient, FetchImpl, GetJson, JsonObject, transportFailureCode } from "./api-client";
 import { ConfigError, configWarnings, DEFAULT_API_URL, McpConfig, readConfig } from "./config";
+import { keyWarnings, readKeyAccess } from "./key-access";
 import { publicTool, ToolInputError, TOOLS, validateArguments } from "./tools";
 import { untrustedText } from "./text";
 
@@ -18,7 +19,7 @@ const UNSUPPORTED_PROTOCOL_VERSION = -32022;
 const LIST_TTL_MS = 3_600_000;
 
 const INSTRUCTIONS =
-  "Beta. Read-only access to Aether OTA releases: apps, the live release per deployment, release history, install health, and a rollback dry run. Nothing here changes a release.";
+  "Beta. Read-only access to Aether OTA releases: apps, the live release per deployment, release history, install health, a rollback dry run, and what the API key can do. Nothing here changes a release.";
 
 export const USAGE = [
   "Usage: aether mcp",
@@ -49,6 +50,7 @@ export interface McpServer {
   config: McpConfig | null;
   configError: ConfigError | null;
   handleLine(line: string): Promise<void>;
+  checkKey(signal: AbortSignal): Promise<void>;
 }
 
 function isObject(value: unknown): value is JsonObject {
@@ -60,7 +62,7 @@ function isRequestId(value: unknown): value is RequestId {
 }
 
 export function createServer(options: ServerOptions): McpServer {
-  const { env, version, write, log = () => {}, fetchImpl, now, nodeVersion } = options;
+  const { env, version, write, log = () => {}, fetchImpl, now = Date.now, nodeVersion } = options;
   let config: McpConfig | null = null;
   let configError: ConfigError | null = null;
   try {
@@ -130,7 +132,7 @@ export function createServer(options: ServerOptions): McpServer {
     const controller = new AbortController();
     inFlight.set(id, controller);
     try {
-      const structured = await tool.run(openInvocation(controller.signal), (params.arguments as JsonObject | undefined) ?? {});
+      const structured = await tool.run(openInvocation(controller.signal), (params.arguments as JsonObject | undefined) ?? {}, now);
       if (controller.signal.aborted) return;
       reply(era, id, { content: [{ type: "text", text: JSON.stringify(structured) }], structuredContent: structured, isError: false });
     } catch (error) {
@@ -269,9 +271,30 @@ export function createServer(options: ServerOptions): McpServer {
     fail(id, METHOD_NOT_FOUND, "Method not found.");
   }
 
+  async function checkKey(signal: AbortSignal): Promise<void> {
+    if (!openInvocation) {
+      return;
+    }
+    try {
+      const access = await readKeyAccess(openInvocation(signal));
+      const warnings = access ? keyWarnings(access, now()) : [];
+      if (warnings.length > 0) {
+        log(`warning: ${warnings.join(" ")}`);
+      }
+    } catch (error) {
+      const alreadyLogged = error instanceof ApiError && error.status === 0;
+      if (signal.aborted || alreadyLogged) {
+        return;
+      }
+      const reason = error instanceof ApiError || error instanceof BudgetError ? error.message : transportFailureCode(error);
+      log(`could not read what the API key can do: ${reason}`);
+    }
+  }
+
   return {
     config,
     configError,
+    checkKey,
     async handleLine(line: string): Promise<void> {
       if (!line.trim()) {
         return;
@@ -316,6 +339,7 @@ export function main(options: MainOptions): void {
   }
 
   process.stdout.on("error", () => process.exit(0));
+  process.stderr.on("error", () => {});
   const server = createServer({ env: process.env, version: options.version, write: (chunk) => process.stdout.write(chunk), log });
   for (const warning of configWarnings(process.env)) {
     log(warning);
@@ -325,8 +349,28 @@ export function main(options: MainOptions): void {
   } else if (server.config) {
     log(`serving read-only tools for ${server.config.origin} (beta, MCP ${PROTOCOL_VERSION})`);
   }
+  const keyCheck = new AbortController();
+  let keyCheckState: "waiting" | "pending" | "settled" = "waiting";
+  const handling = new Set<Promise<void>>();
   const lines = createInterface({ input: process.stdin, crlfDelay: Infinity });
   lines.on("line", (line) => {
-    server.handleLine(line).catch((error: unknown) => log(`message handling failed: ${transportFailureCode(error)}`));
+    const handled = server
+      .handleLine(line)
+      .catch((error: unknown) => log(`message handling failed: ${transportFailureCode(error)}`))
+      .finally(() => handling.delete(handled));
+    handling.add(handled);
+    if (keyCheckState === "waiting") {
+      keyCheckState = "pending";
+      void server.checkKey(keyCheck.signal).finally(() => {
+        keyCheckState = "settled";
+      });
+    }
+  });
+  lines.on("close", () => {
+    if (keyCheckState !== "pending") {
+      return;
+    }
+    keyCheck.abort();
+    void Promise.all(handling).then(() => process.stdout.write("", () => process.exit(0)));
   });
 }
