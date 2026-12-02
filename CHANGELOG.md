@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.5.0](https://github.com/Monoradioactivo/aether-mcp/compare/v0.4.0...v0.5.0) (2026-12-02)
+
+
+### Features
+
+* **tools:** add check_project, plan_release, setup and CI prompts ([#22](https://github.com/Monoradioactivo/aether-mcp/issues/22)) ([b5c47f7](https://github.com/Monoradioactivo/aether-mcp/commit/b5c47f7ed27b610f99c4893dd373c50441c5e9f8))
+
 ## [0.4.0](https://github.com/Monoradioactivo/aether-mcp/compare/v0.3.0...v0.4.0) (2026-12-01)
 
 
