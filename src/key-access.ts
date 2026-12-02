@@ -1,7 +1,7 @@
-import { ApiError, GetJson, JsonObject } from "./api-client";
+import { ApiError, Credential, GetJson, JsonObject } from "./api-client";
 
-const EXPIRY_WARNING_DAYS = 14;
-const EXPIRY_WARNING_MS = EXPIRY_WARNING_DAYS * 24 * 60 * 60 * 1000;
+const DAY_MS = 24 * 60 * 60 * 1000;
+const EXPIRY_WARNING_DAYS: Record<Credential, number> = { api_key: 14, oauth: 3 };
 const MAX_SCOPES = 20;
 const SCOPE_SHAPE = /^[A-Za-z][A-Za-z0-9_.:-]{0,39}$/;
 const TIMESTAMP_SHAPE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?(Z|[+-]\d{2}:\d{2})$/;
@@ -25,7 +25,7 @@ function isTimestamp(value: unknown): value is string {
   return typeof value === "string" && TIMESTAMP_SHAPE.test(value) && Number.isFinite(Date.parse(value));
 }
 
-function parseKeyAccess(apiKey: unknown): KeyAccess | null {
+export function parseKeyAccess(apiKey: unknown): KeyAccess | null {
   if (apiKey === null || typeof apiKey !== "object") {
     return null;
   }
@@ -106,7 +106,24 @@ function appsSentence(access: KeyAccess): string {
   return access.scopes.includes(APPS_SCOPE) ? " It can delete releases, deployments and apps outside this server." : "";
 }
 
-export function keyWarnings(access: KeyAccess, now: number): string[] {
+function oauthWarnings(access: KeyAccess, now: number): string[] {
+  const warnings: string[] = [];
+  if (access.scopes.includes(DEPLOY_SCOPE)) {
+    warnings.push("This connection holds the deploy scope. Every release change it asks for waits for an approval on the dashboard.");
+  }
+  if (grantsRead(access) === false) {
+    warnings.push("This connection does not grant read, so the Aether API refuses the release tools.");
+  }
+  if (access.expiresAt !== null && Date.parse(access.expiresAt) - now <= EXPIRY_WARNING_DAYS.oauth * DAY_MS) {
+    warnings.push(`This connection's sign-in ends at ${access.expiresAt}; the client will ask you to sign in again.`);
+  }
+  return warnings;
+}
+
+export function keyWarnings(access: KeyAccess, now: number, credential: Credential = "api_key"): string[] {
+  if (credential === "oauth") {
+    return oauthWarnings(access, now);
+  }
   const warnings: string[] = [];
   const extra = scopesBeyondRead(access);
   if (extra.length > 0) {
@@ -116,8 +133,8 @@ export function keyWarnings(access: KeyAccess, now: number): string[] {
   if (grantsRead(access) === false) {
     warnings.push("The API key does not grant read, so the Aether API refuses the release tools.");
   }
-  if (access.expiresAt !== null && Date.parse(access.expiresAt) - now <= EXPIRY_WARNING_MS) {
-    warnings.push(`The API key expires at ${access.expiresAt}, within ${EXPIRY_WARNING_DAYS} days.`);
+  if (access.expiresAt !== null && Date.parse(access.expiresAt) - now <= EXPIRY_WARNING_DAYS.api_key * DAY_MS) {
+    warnings.push(`The API key expires at ${access.expiresAt}, within ${EXPIRY_WARNING_DAYS.api_key} days.`);
   }
   return warnings;
 }
@@ -126,14 +143,21 @@ const ACCESS_NOT_CHECKED = ["your role on each app, which limits every call as w
 const ACCESS_UNAVAILABLE = "This Aether server does not describe API keys, so the key's scopes and expiry are unavailable.";
 const WRITE_TOOLS_NOT_OFFERED =
   "This version has no tools that change releases. They will need the deploy scope on a key that requires approval";
+const OAUTH_WRITE_TOOLS_NOT_OFFERED =
+  "This version has no tools that change releases. They will need the deploy scope, and every change through a connected client needs an approval";
 
-function writeToolsReason(meetsRequirements: boolean | null): string {
+function writeToolsReason(meetsRequirements: boolean | null, credential: Credential): string {
+  if (credential === "oauth") {
+    if (meetsRequirements === true) return `${OAUTH_WRITE_TOOLS_NOT_OFFERED}; this connection has the scope.`;
+    if (meetsRequirements === false) return `${OAUTH_WRITE_TOOLS_NOT_OFFERED}; this connection does not have the scope.`;
+    return `${OAUTH_WRITE_TOOLS_NOT_OFFERED}; whether this connection has the scope is unknown.`;
+  }
   if (meetsRequirements === true) return `${WRITE_TOOLS_NOT_OFFERED}, which this key has.`;
   if (meetsRequirements === false) return `${WRITE_TOOLS_NOT_OFFERED}, which this key does not have.`;
   return `${WRITE_TOOLS_NOT_OFFERED}; whether this key has both is unknown.`;
 }
 
-export function describeAccess(access: KeyAccess | null, now: number): JsonObject {
+export function describeAccess(access: KeyAccess | null, now: number, credential: Credential = "api_key"): JsonObject {
   const meetsRequirements = access && meetsWriteRequirements(access);
   return {
     available: access !== null,
@@ -143,8 +167,8 @@ export function describeAccess(access: KeyAccess | null, now: number): JsonObjec
     grantsDeploy: access && grantsDeploy(access),
     expiresAt: access && access.expiresAt,
     approvalRequired: access && access.approvalRequired,
-    writeTools: { offered: false, meetsRequirements, reason: writeToolsReason(meetsRequirements) },
-    warnings: access ? keyWarnings(access, now) : [ACCESS_UNAVAILABLE],
+    writeTools: { offered: false, meetsRequirements, reason: writeToolsReason(meetsRequirements, credential) },
+    warnings: access ? keyWarnings(access, now, credential) : [ACCESS_UNAVAILABLE],
     notChecked: ACCESS_NOT_CHECKED,
   };
 }

@@ -14,7 +14,36 @@ const REQUEST_ID_SHAPE = /^[A-Za-z0-9_-]{1,64}$/;
 export type JsonObject = Record<string, unknown>;
 export type QueryValue = string | number;
 export type GetJson = (path: string, query?: Record<string, QueryValue>) => Promise<JsonObject>;
+export type PostJson = (path: string, body?: JsonObject) => Promise<JsonObject>;
 export type FetchImpl = (input: URL, init: RequestInit) => Promise<Response>;
+export type HttpMethod = "GET" | "POST";
+export type Credential = "api_key" | "oauth";
+
+export interface ApiRequest {
+  method: HttpMethod;
+  path: string;
+  query?: Record<string, QueryValue>;
+  body?: JsonObject;
+}
+
+export interface ApiResponse {
+  status: number;
+  body: unknown;
+  requestId?: string;
+  retryAfterSeconds?: number;
+}
+
+export type ApiTransport = (request: ApiRequest, signal?: AbortSignal) => Promise<ApiResponse>;
+
+export interface StatusWording {
+  credential: Credential;
+  host: string;
+}
+
+export interface Invocation {
+  get: GetJson;
+  post: PostJson;
+}
 
 export class ApiError extends Error {
   public readonly status: number;
@@ -29,11 +58,21 @@ export class ApiError extends Error {
 
 export class BudgetError extends Error {}
 
-function describeStatus(status: number, code: string | undefined, retryAfterSeconds: number | undefined, host: string): string {
+export function describeStatus(
+  status: number,
+  code: string | undefined,
+  retryAfterSeconds: number | undefined,
+  wording: StatusWording
+): string {
+  const oauth = wording.credential === "oauth";
   if (status === 401) {
-    return `The Aether API at ${host} rejected the API key: it is unknown, expired or revoked. Check that AETHER_MCP_API_URL names the server that issued the key.`;
+    return oauth
+      ? "The Aether API refused this connection's sign-in. Reconnect the MCP client to sign in again."
+      : `The Aether API at ${wording.host} rejected the API key: it is unknown, expired or revoked. Check that AETHER_MCP_API_URL names the server that issued the key.`;
   }
-  if (status === 403 && code === "insufficient_scopes") return "The API key lacks the read scope this tool needs.";
+  if (status === 403 && code === "insufficient_scopes") {
+    return oauth ? "This connection lacks the scope this tool needs." : "The API key lacks the read scope this tool needs.";
+  }
   if (status === 403) return "Your role on this app does not allow this.";
   if (status === 404) return "App or deployment not found, or you are not a collaborator on it.";
   if (status === 429) return `The Aether API rate limit was reached; retry in ${retryAfterSeconds ?? 60} seconds.`;
@@ -73,6 +112,37 @@ function readInteger(value: string | null): number | undefined {
   return Number.isFinite(parsed) ? parsed : undefined;
 }
 
+function isJsonObject(value: unknown): value is JsonObject {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+export function openInvocation(transport: ApiTransport, wording: StatusWording, signal?: AbortSignal): Invocation {
+  let calls = 0;
+  async function request(apiRequest: ApiRequest): Promise<JsonObject> {
+    if (calls >= CLIENT_LIMITS.callsPerToolInvocation) {
+      throw new BudgetError(`A tool may make at most ${CLIENT_LIMITS.callsPerToolInvocation} Aether API calls.`);
+    }
+    calls += 1;
+    const response = await transport(apiRequest, signal);
+    const code = isJsonObject(response.body) && typeof response.body.code === "string" ? response.body.code : undefined;
+    if (response.status < 200 || response.status > 299) {
+      throw new ApiError(
+        describeStatus(response.status, code, response.retryAfterSeconds, wording),
+        response.status,
+        response.requestId
+      );
+    }
+    if (!isJsonObject(response.body)) {
+      throw new ApiError("The Aether API answered with a body this server cannot read.", 502, response.requestId);
+    }
+    return response.body;
+  }
+  return {
+    get: (path, query = {}) => request({ method: "GET", path, query }),
+    post: (path, body) => request({ method: "POST", path, ...(body === undefined ? {} : { body }) }),
+  };
+}
+
 export interface ApiClientOptions {
   config: McpConfig;
   userAgent: string;
@@ -82,8 +152,9 @@ export interface ApiClientOptions {
   log?: (text: string) => void;
 }
 
-export function createApiClient(options: ApiClientOptions): (signal?: AbortSignal) => GetJson {
+export function createFetchTransport(options: ApiClientOptions): ApiTransport {
   const { config, userAgent, cliVersion, fetchImpl = fetch, now = Date.now, log = () => {} } = options;
+  const wording: StatusWording = { credential: "api_key", host: config.host };
   const recentCalls: number[] = [];
   let pausedUntil = 0;
   let unauthorizedUntil = 0;
@@ -125,69 +196,71 @@ export function createApiClient(options: ApiClientOptions): (signal?: AbortSigna
     pausedUntil = Math.min(Math.max(resetAt, at), at + CLIENT_LIMITS.maxPauseMs);
   }
 
-  return function openInvocation(signal?: AbortSignal): GetJson {
-    let calls = 0;
-    return async function get(path: string, query: Record<string, QueryValue> = {}): Promise<JsonObject> {
-      if (calls >= CLIENT_LIMITS.callsPerToolInvocation) {
-        throw new BudgetError(`A tool may make at most ${CLIENT_LIMITS.callsPerToolInvocation} Aether API calls.`);
-      }
-      calls += 1;
-      spendBudget();
+  return async function fetchTransport(apiRequest: ApiRequest, signal?: AbortSignal): Promise<ApiResponse> {
+    spendBudget();
 
-      const target = new URL(config.baseUrl + path);
-      for (const [name, value] of Object.entries(query)) {
-        target.searchParams.set(name, String(value));
+    const target = new URL(config.baseUrl + apiRequest.path);
+    for (const [name, value] of Object.entries(apiRequest.query ?? {})) {
+      target.searchParams.set(name, String(value));
+    }
+    const timeout = AbortSignal.timeout(CLIENT_LIMITS.requestTimeoutMs);
+    const sendsBody = apiRequest.body !== undefined;
+    let response: Response;
+    let text: string;
+    try {
+      response = await fetchImpl(target, {
+        method: apiRequest.method,
+        redirect: "error",
+        headers: {
+          Authorization: `Bearer ${config.apiKey}`,
+          Accept: "application/json",
+          "User-Agent": userAgent,
+          "X-Aether-CLI-Version": cliVersion,
+          ...(sendsBody ? { "Content-Type": "application/json" } : {}),
+        },
+        ...(sendsBody ? { body: JSON.stringify(apiRequest.body) } : {}),
+        signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+      });
+      text = await response.text();
+    } catch (error) {
+      if (signal?.aborted) {
+        throw error;
       }
-      const timeout = AbortSignal.timeout(CLIENT_LIMITS.requestTimeoutMs);
-      let response: Response;
-      let text: string;
-      try {
-        response = await fetchImpl(target, {
-          method: "GET",
-          redirect: "error",
-          headers: {
-            Authorization: `Bearer ${config.apiKey}`,
-            Accept: "application/json",
-            "User-Agent": userAgent,
-            "X-Aether-CLI-Version": cliVersion,
-          },
-          signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
-        });
-        text = await response.text();
-      } catch (error) {
-        if (signal?.aborted) {
-          throw error;
-        }
-        log(`request failed: ${transportFailureCode(error)}`);
-        throw new ApiError(describeTransportFailure(error, config.host), 0);
-      }
+      log(`request failed: ${transportFailureCode(error)}`);
+      throw new ApiError(describeTransportFailure(error, config.host), 0);
+    }
 
-      watchTenantBudget(response.headers);
-      const rawRequestId = response.headers.get("x-request-id") ?? "";
-      const requestId = REQUEST_ID_SHAPE.test(rawRequestId) ? rawRequestId : undefined;
-      let body: unknown = null;
-      try {
-        body = text ? JSON.parse(text) : null;
-      } catch {
-        body = null;
-      }
-      const code =
-        body !== null && typeof body === "object" && typeof (body as JsonObject).code === "string"
-          ? ((body as JsonObject).code as string)
-          : undefined;
-
-      if (!response.ok) {
-        const message = describeStatus(response.status, code, readInteger(response.headers.get("retry-after")), config.host);
-        if (response.status === 401) {
-          unauthorizedUntil = now() + CLIENT_LIMITS.unauthorizedLockMs;
-          unauthorizedMessage = message;
-        }
-        throw new ApiError(message, response.status, requestId);
-      }
-      if (body === null || typeof body !== "object" || Array.isArray(body)) {
-        throw new ApiError("The Aether API answered with a body this server cannot read.", 502, requestId);
-      }
-      return body as JsonObject;
+    watchTenantBudget(response.headers);
+    const rawRequestId = response.headers.get("x-request-id") ?? "";
+    const requestId = REQUEST_ID_SHAPE.test(rawRequestId) ? rawRequestId : undefined;
+    let body: unknown = null;
+    try {
+      body = text ? JSON.parse(text) : null;
+    } catch {
+      body = null;
+    }
+    const retryAfterSeconds = readInteger(response.headers.get("retry-after"));
+    if (response.status === 401) {
+      const code = isJsonObject(body) && typeof body.code === "string" ? body.code : undefined;
+      unauthorizedUntil = now() + CLIENT_LIMITS.unauthorizedLockMs;
+      unauthorizedMessage = describeStatus(401, code, retryAfterSeconds, wording);
+    }
+    return {
+      status: response.status,
+      body,
+      ...(requestId === undefined ? {} : { requestId }),
+      ...(retryAfterSeconds === undefined ? {} : { retryAfterSeconds }),
     };
   };
+}
+
+export function createStdioInvocations(options: ApiClientOptions): (signal?: AbortSignal) => Invocation {
+  const transport = createFetchTransport(options);
+  const wording: StatusWording = { credential: "api_key", host: options.config.host };
+  return (signal?: AbortSignal) => openInvocation(transport, wording, signal);
+}
+
+export function createApiClient(options: ApiClientOptions): (signal?: AbortSignal) => GetJson {
+  const open = createStdioInvocations(options);
+  return (signal?: AbortSignal) => open(signal).get;
 }

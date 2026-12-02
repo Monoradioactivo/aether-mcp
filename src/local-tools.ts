@@ -75,7 +75,7 @@ export const LOCAL_TOOLS: ToolDefinition[] = [
       },
     },
     annotations: { title: "Check a project's Aether setup", ...localReadOnly },
-    async run(get, args, now, access) {
+    async run({ get }, args, now, access) {
       return guarded(async () => {
         const project = await openProject(args.projectDir as string, requireAccess(access), now);
         const report = await checkProject(project, get, { iosApp: optionalString(args, "iosApp"), androidApp: optionalString(args, "androidApp") });
@@ -140,7 +140,7 @@ export const LOCAL_TOOLS: ToolDefinition[] = [
       },
     },
     annotations: { title: "Plan an OTA release command", ...localReadOnly },
-    async run(get, args, now, access) {
+    async run({ get }, args, now, access) {
       return guarded(async () => {
         const project = await openProject(args.projectDir as string, requireAccess(access), now);
         const plan = await planRelease(project, get, readPlanArguments(args));

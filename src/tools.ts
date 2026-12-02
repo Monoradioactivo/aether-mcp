@@ -1,5 +1,5 @@
-import type { GetJson, JsonObject } from "./api-client";
-import { describeAccess, readKeyAccess } from "./key-access";
+import type { Credential, GetJson, Invocation, JsonObject } from "./api-client";
+import { describeAccess, KeyAccess } from "./key-access";
 import type { ProjectAccess } from "./project-files";
 import { codePointLength, fitToByteBudget, untrustedText } from "./text";
 
@@ -277,6 +277,13 @@ export interface InputSchema {
 
 export type ToolArguments = Record<string, unknown>;
 
+export type RequiredScope = "read" | "deploy";
+
+export interface ToolApi extends Invocation {
+  credential: Credential;
+  readAccess(): Promise<KeyAccess | null>;
+}
+
 export interface ToolDefinition {
   name: string;
   title: string;
@@ -284,7 +291,14 @@ export interface ToolDefinition {
   inputSchema: InputSchema;
   outputSchema: JsonObject;
   annotations: JsonObject;
-  run(get: GetJson, args: ToolArguments, now: () => number, projects?: ProjectAccess): Promise<JsonObject>;
+  requiredScope?: RequiredScope;
+  run(api: ToolApi, args: ToolArguments, now: () => number, projects?: ProjectAccess): Promise<JsonObject>;
+}
+
+export type PublicTool = Omit<ToolDefinition, "run" | "requiredScope">;
+
+export function requiredScopeOf(tool: ToolDefinition): RequiredScope {
+  return tool.requiredScope ?? "read";
 }
 
 function stringArgument(args: ToolArguments, name: string): string {
@@ -313,7 +327,7 @@ export const TOOLS: ToolDefinition[] = [
       },
     },
     annotations: { title: "List apps", ...readOnly },
-    async run(get) {
+    async run({ get }) {
       const body = await get("/apps");
       const apps = Array.isArray(body.apps) ? body.apps.filter(isObject) : [];
       const addressable = apps.filter((app) => typeof app.name === "string" && !app.name.includes(":"));
@@ -355,7 +369,7 @@ export const TOOLS: ToolDefinition[] = [
       },
     },
     annotations: { title: "Get the live release", ...readOnly },
-    async run(get, args) {
+    async run({ get }, args) {
       const app = stringArgument(args, "app");
       const deployment = args.deployment === undefined ? undefined : stringArgument(args, "deployment");
       if (deployment !== undefined) {
@@ -421,7 +435,7 @@ export const TOOLS: ToolDefinition[] = [
       },
     },
     annotations: { title: "List release history", ...readOnly },
-    async run(get, args) {
+    async run({ get }, args) {
       const app = stringArgument(args, "app");
       const deployment = stringArgument(args, "deployment");
       const limit = typeof args.limit === "number" ? args.limit : TOOL_LIMITS.historyDefaultLimit;
@@ -490,7 +504,7 @@ export const TOOLS: ToolDefinition[] = [
       },
     },
     annotations: { title: "Get release health", ...readOnly },
-    async run(get, args) {
+    async run({ get }, args) {
       const app = stringArgument(args, "app");
       const deployment = stringArgument(args, "deployment");
       const path = deploymentPath(app, deployment);
@@ -572,7 +586,7 @@ export const TOOLS: ToolDefinition[] = [
       },
     },
     annotations: { title: "Preview a rollback (dry run)", ...readOnly },
-    async run(get, args) {
+    async run({ get }, args) {
       const app = stringArgument(args, "app");
       const deployment = stringArgument(args, "deployment");
       const target = args.targetRelease === undefined ? undefined : stringArgument(args, "targetRelease");
@@ -620,8 +634,8 @@ export const TOOLS: ToolDefinition[] = [
       },
     },
     annotations: { title: "Get what the API key can do", ...readOnly },
-    async run(get, _args, now) {
-      return { ...describeAccess(await readKeyAccess(get), now()), notice: UNTRUSTED_NOTICE };
+    async run(api, _args, now) {
+      return { ...describeAccess(await api.readAccess(), now(), api.credential), notice: UNTRUSTED_NOTICE };
     },
   },
 ];
@@ -762,7 +776,7 @@ export function validateArguments(schema: InputSchema, args: unknown, colonArgum
   return errors;
 }
 
-export function publicTool(tool: ToolDefinition): Omit<ToolDefinition, "run"> {
-  const { run: _run, ...definition } = tool;
+export function publicTool(tool: ToolDefinition): PublicTool {
+  const { run: _run, requiredScope: _requiredScope, ...definition } = tool;
   return definition;
 }
