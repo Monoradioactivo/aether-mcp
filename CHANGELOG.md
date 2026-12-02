@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.6.0](https://github.com/Monoradioactivo/aether-mcp/compare/v0.5.0...v0.6.0) (2026-12-02)
+
+
+### Features
+
+* **server:** export the dispatcher for in-process hosts ([#24](https://github.com/Monoradioactivo/aether-mcp/issues/24)) ([8fd8794](https://github.com/Monoradioactivo/aether-mcp/commit/8fd87940288be667c6c114d1b73d73ed1bd32097))
+
 ## [0.5.0](https://github.com/Monoradioactivo/aether-mcp/compare/v0.4.0...v0.5.0) (2026-12-02)
 
 
