@@ -49,6 +49,7 @@ This package follows semantic versioning, and it is on 0.x while the server is i
 - `scopes` and `scopesBeyondRead` in `get_access` pass on scope names the server decides: up to 20, each starting with a letter, at most 40 letters, digits and `_ . : -`. Any other answer makes `get_access` return a tool error.
 - `refusal.code` and `warnings` in `preview_rollback` come from this package's copy of the server's rollback rules. They can gain values in any release, so an older version does not know a refusal the server added after it.
 - `warnings`, `notChecked` and `writeTools.reason` in `get_access` are sentences for people and models. They can change, and gain or lose entries, in any release.
+- The library entry (see Library entry) is an API for programs that host these tools themselves, such as the Aether server. It can change in any 0.y minor release, so a change to it is released as a minor, never as a major. The tools it serves follow the rules above, the same as over stdio.
 - The first version that carries the server is 0.2.0. Version 0.1.0 was a placeholder that only printed a notice; do not use it.
 
 Every tool in this version is read-only. The README of each version lists the tools, prompts and resources that version offers.
@@ -169,6 +170,10 @@ Report a vulnerability as [SECURITY.md](SECURITY.md) describes.
 - **A warning about the key on stderr.** The key is wider than these tools need, does not grant `read`, or expires soon. Create a key with only the `read` scope in the dashboard and put it in `AETHER_MCP_API_KEY`.
 - **A rate-limit message.** The server's own budget or the tenant's was reached; the message says when to retry.
 - **The client says the server implements MCP 2026-07-28 only.** The client opened with `initialize` and reached a version of this package from before it answered that handshake, or `aether mcp` from a CLI that pins one. The [changelog](CHANGELOG.md) names the first version that answers it; pin that version or a newer one.
+
+## Library entry
+
+`require("@aetherpush/mcp")` loads the tool catalog and a dispatcher for programs that serve these tools over their own transport. Loading it starts no server and reads no environment variable. `createHostDispatcher` takes a transport function, which receives a method, a path, a query and a JSON body for each Aether API call and returns the status and body, and a function that describes the credential's access for `get_access`. It answers one JSON-RPC message at a time and keeps no state between messages. The dispatcher adds no `Authorization` header and holds no credential: the host decides who each call runs as. It serves the API tools only, never `check_project` or `plan_release`. `@aetherpush/mcp/package.json` is exported too; no other path inside the package is.
 
 ## Development
 

@@ -624,4 +624,22 @@ describe("aether mcp tool calls", () => {
     expect(response.result.content[0].text).toBe("The Aether API at 127.0.0.1:3999 could not be reached.");
     expect(h.logs).toEqual(["request failed: RangeError"]);
   });
+
+  test("answers a tool call refused before any API call ahead of the request that follows it", async () => {
+    const cases: Array<[unknown, unknown]> = [
+      [
+        { jsonrpc: "2.0", id: 1, method: "tools/call", params: { _meta: META, name: "no_such_tool", arguments: {} } },
+        { jsonrpc: "2.0", id: 2, method: "tools/list", params: { _meta: META } },
+      ],
+      [
+        { jsonrpc: "2.0", id: 1, method: "tools/call", params: { _meta: META, name: "list_apps", arguments: { extra: 1 } } },
+        { jsonrpc: "2.0", id: 2, method: "prompts/list", params: { _meta: META } },
+      ],
+    ];
+    for (const [first, second] of cases) {
+      const h = harness();
+      await Promise.all([h.server.handleLine(JSON.stringify(first)), h.server.handleLine(JSON.stringify(second))]);
+      expect((await h.send("")).map((line) => line.id)).toEqual([1, 2]);
+    }
+  });
 });

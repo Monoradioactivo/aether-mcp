@@ -73,9 +73,13 @@ describe("the published package", () => {
     expect(manifest.version === "0.1.0" || major > 0 || minor >= 2).toBe(true);
   });
 
-  it("has no library entry, so requiring the package never runs the binary", () => {
-    expect(manifest.main).toBeUndefined();
-    expect(manifest.exports).toBeUndefined();
+  it("has one library entry beside the binary, plus package.json, which aether mcp resolves", () => {
+    expect(manifest.main).toBe("dist/index.js");
+    expect(manifest.types).toBe("dist/index.d.ts");
+    expect(manifest.exports).toEqual({
+      ".": { types: "./dist/index.d.ts", default: "./dist/index.js" },
+      "./package.json": "./package.json",
+    });
   });
 
   it("installs nothing else and runs no install script, because the Aether CLI depends on it", () => {
@@ -208,4 +212,83 @@ describe("the packed tarball", () => {
     },
     SPAWN_TIMEOUT_MS
   );
+
+  it("ships type declarations for the library entry", () => {
+    expect(() => accessSync(join(unpacked, "dist", "index.d.ts"), constants.R_OK)).not.toThrow();
+    expect(readFileSync(join(unpacked, "dist", "index.d.ts"), "utf8")).toContain("createHostDispatcher");
+  });
+
+  describe("installed as a dependency", () => {
+    let consumer: string;
+
+    beforeAll(() => {
+      consumer = join(workDir, "consumer");
+      execFileSync("mkdir", ["-p", join(consumer, "node_modules", "@aetherpush")]);
+      execFileSync("cp", ["-R", unpacked, join(consumer, "node_modules", "@aetherpush", "mcp")]);
+    });
+
+    it(
+      "loads the library entry without starting the stdio server or loading its modules",
+      async () => {
+        const script = [
+          `const library = require(${JSON.stringify(manifest.name)});`,
+          `const loaded = Object.keys(require.cache).map((file) => require("path").basename(file)).sort();`,
+          `process.stdout.write(JSON.stringify({ exports: Object.keys(library).sort(), loaded, tools: library.TOOLS.map((tool) => tool.name) }));`,
+        ].join("\n");
+        const result = await runNode(["-e", script], consumer, "");
+        expect(result.code).toBe(0);
+        expect(result.stderr).toBe("");
+        const report = JSON.parse(result.stdout);
+        expect(report.exports).toEqual([
+          "JSONRPC_ERRORS",
+          "LEGACY_PROTOCOL_VERSION",
+          "PACKAGE_VERSION",
+          "PROTOCOL_VERSION",
+          "REMOTE_INSTRUCTIONS",
+          "TOOLS",
+          "carriesModernVersion",
+          "createHostDispatcher",
+          "publicTool",
+          "requiredScopeOf",
+        ]);
+        for (const stdioOnly of [
+          "cli.js",
+          "server.js",
+          "config.js",
+          "local-tools.js",
+          "project-dirs.js",
+          "project-files.js",
+          "project-check.js",
+          "release-plan.js",
+        ]) {
+          expect(report.loaded).not.toContain(stdioOnly);
+        }
+        expect(report.tools).toEqual([
+          "list_apps",
+          "get_live_release",
+          "list_release_history",
+          "get_release_health",
+          "preview_rollback",
+          "get_access",
+        ]);
+      },
+      SPAWN_TIMEOUT_MS
+    );
+
+    it(
+      "resolves package.json and refuses a deep path into dist",
+      async () => {
+        const script = [
+          `const resolved = require.resolve(${JSON.stringify(`${manifest.name}/package.json`)});`,
+          `let deep = "loaded";`,
+          `try { require(${JSON.stringify(`${manifest.name}/dist/server`)}); } catch (error) { deep = error.code; }`,
+          `process.stdout.write(JSON.stringify({ version: require(resolved).version, deep }));`,
+        ].join("\n");
+        const result = await runNode(["-e", script], consumer, "");
+        expect(result.code).toBe(0);
+        expect(JSON.parse(result.stdout)).toEqual({ version: manifest.version, deep: "ERR_PACKAGE_PATH_NOT_EXPORTED" });
+      },
+      SPAWN_TIMEOUT_MS
+    );
+  });
 });
