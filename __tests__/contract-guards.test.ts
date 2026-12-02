@@ -7,6 +7,7 @@ import { androidString } from "../src/project-check";
 import { CLI_PIN } from "../src/release-plan";
 import { publicTool, TOOLS } from "../src/tools";
 import { UPSTREAM } from "../src/upstream.generated";
+import { WRITE_TOOLS } from "../src/write-tools";
 
 const ROOT = join(__dirname, "..");
 const LOCAL_MODULES = [
@@ -19,6 +20,7 @@ const LOCAL_MODULES = [
   "release-plan.ts",
   "resources.ts",
   "upstream.generated.ts",
+  "write-tools.ts",
 ];
 const WRITE_OR_SPAWN =
   /child_process|\b(writeFile|appendFile|mkdir|mkdtemp|rmdir|unlink|rename|copyFile|cp|symlink|link|chmod|chown|truncate|utimes|createWriteStream|rm)(Sync)?\s*\(|(?<![.\w])(exec|execFile|spawn|fork)(Sync)?\s*\(|O_WRONLY|O_RDWR|O_CREAT|O_APPEND|O_TRUNC|\bopen(Sync)?\([^)]*["'][wa]\+?["']/;
@@ -68,7 +70,18 @@ describe("contract guards", () => {
       "preview_rollback",
       "get_access",
     ]);
-    expect(digest).toBe("235fbfceb92e7b88a015984f5e7f5e9172900f0ef523c576fba5d28c08af6b9b");
+    expect(digest).toBe("2ae36bf2908ab6f5975f35cb4322dba6f1b7918ff7c729910da6ae7cca17bb81");
+  });
+
+  test("the three write tools keep their published definitions byte for byte", () => {
+    const digest = createHash("sha256").update(JSON.stringify(WRITE_TOOLS.map(publicTool))).digest("hex");
+    expect(WRITE_TOOLS.map((tool) => tool.name)).toEqual(["rollback_release", "promote_release", "update_release"]);
+    expect(WRITE_TOOLS.map((tool) => [tool.requiredScope, tool.apiCallBudget])).toEqual([
+      ["deploy", 4],
+      ["deploy", 4],
+      ["deploy", 4],
+    ]);
+    expect(digest).toBe("92d60e3a6e5ed69f0f9ebaf7dee2a6a1f33e92064bf0265b99c8a121129e9146");
   });
 
   test("the CLI pin is the exact devDependency, and the generated module carries it", () => {

@@ -9,14 +9,19 @@ export const CLIENT_LIMITS = {
   requestTimeoutMs: 15_000,
 };
 
+export const CLIENT_NAME_HEADER = "Aether-Client-Name";
+const CLIENT_NAME_MAX_LENGTH = 64;
+const CLIENT_NAME_PREFIX = "aether-mcp";
+
 const REQUEST_ID_SHAPE = /^[A-Za-z0-9_-]{1,64}$/;
+const ERROR_CODE_SHAPE = /^[a-z][a-z0-9_]{0,63}$/;
 
 export type JsonObject = Record<string, unknown>;
 export type QueryValue = string | number;
 export type GetJson = (path: string, query?: Record<string, QueryValue>) => Promise<JsonObject>;
 export type PostJson = (path: string, body?: JsonObject) => Promise<JsonObject>;
 export type FetchImpl = (input: URL, init: RequestInit) => Promise<Response>;
-export type HttpMethod = "GET" | "POST";
+export type HttpMethod = "GET" | "POST" | "PATCH";
 export type Credential = "api_key" | "oauth";
 
 export interface ApiRequest {
@@ -24,6 +29,7 @@ export interface ApiRequest {
   path: string;
   query?: Record<string, QueryValue>;
   body?: JsonObject;
+  clientName?: string;
 }
 
 export interface ApiResponse {
@@ -40,23 +46,40 @@ export interface StatusWording {
   host: string;
 }
 
+export interface ApiResult {
+  status: number;
+  body: JsonObject;
+}
+
 export interface Invocation {
   get: GetJson;
   post: PostJson;
+  send(method: HttpMethod, path: string, body?: JsonObject): Promise<ApiResult>;
+}
+
+export interface InvocationOptions {
+  budget?: number;
+  clientName?: string;
 }
 
 export class ApiError extends Error {
   public readonly status: number;
   public readonly requestId?: string;
+  public readonly code?: string;
+  public readonly retryAfterSeconds?: number;
 
-  constructor(message: string, status: number, requestId?: string) {
+  constructor(message: string, status: number, requestId?: string, code?: string, retryAfterSeconds?: number) {
     super(message);
     this.status = status;
     this.requestId = requestId;
+    this.code = code;
+    this.retryAfterSeconds = retryAfterSeconds;
   }
 }
 
 export class BudgetError extends Error {}
+
+const DASHBOARD_FALLBACK = "A person can still make the change in the Aether dashboard now.";
 
 export function describeStatus(
   status: number,
@@ -65,6 +88,7 @@ export function describeStatus(
   wording: StatusWording
 ): string {
   const oauth = wording.credential === "oauth";
+  const retryIn = retryAfterSeconds ?? 60;
   if (status === 401) {
     return oauth
       ? "The Aether API refused this connection's sign-in. Reconnect the MCP client to sign in again."
@@ -73,10 +97,40 @@ export function describeStatus(
   if (status === 403 && code === "insufficient_scopes") {
     return oauth ? "This connection lacks the scope this tool needs." : "The API key lacks the read scope this tool needs.";
   }
+  if (status === 403 && code === "pending_approval_required") {
+    return "The Aether API refused the write: no approved request covers exactly this write.";
+  }
   if (status === 403) return "Your role on this app does not allow this.";
+  if (status === 404 && code === "pending_approval_not_found") {
+    return "The approval request was not found, or this API key did not create it.";
+  }
   if (status === 404) return "App or deployment not found, or you are not a collaborator on it.";
-  if (status === 429) return `The Aether API rate limit was reached; retry in ${retryAfterSeconds ?? 60} seconds.`;
+  if (status === 409 && code === "pending_approval_recently_rejected") {
+    return `A person rejected exactly this write less than an hour ago, so it cannot be requested again for ${retryIn} seconds. ${DASHBOARD_FALLBACK}`;
+  }
+  if (status === 429 && code === "too_many_approval_requests") {
+    return `This API key asked for approvals too often; it can ask again in ${retryIn} seconds. ${DASHBOARD_FALLBACK}`;
+  }
+  if (status === 429 && code === "too_many_pending_approvals") {
+    return `This API key already has five requests waiting for a person. Wait until they are decided or expire, or retry in ${retryIn} seconds. ${DASHBOARD_FALLBACK}`;
+  }
+  if (status === 429 && code === "pending_approvals_paused") {
+    return `A person rejected three requests from this API key within an hour, so it cannot ask for approvals for ${retryIn} seconds. ${DASHBOARD_FALLBACK}`;
+  }
+  if (status === 429) return `The Aether API rate limit was reached; retry in ${retryIn} seconds.`;
+  if (status === 503 && retryAfterSeconds !== undefined) {
+    return `The Aether API was busy with another change and changed nothing; retry in ${retryAfterSeconds} seconds.`;
+  }
   return `The Aether API answered ${status}.`;
+}
+
+export function clientNameHeaderValue(clientName: unknown): string {
+  const cleaned = typeof clientName === "string" ? clientName.replace(/[^A-Za-z0-9._ -]/g, "").replace(/\s+/g, " ").trim() : "";
+  if (!cleaned) {
+    return CLIENT_NAME_PREFIX;
+  }
+  const room = CLIENT_NAME_MAX_LENGTH - CLIENT_NAME_PREFIX.length - 3;
+  return `${CLIENT_NAME_PREFIX} (${cleaned.slice(0, room).trim()})`;
 }
 
 interface ErrorShape {
@@ -116,30 +170,47 @@ function isJsonObject(value: unknown): value is JsonObject {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
-export function openInvocation(transport: ApiTransport, wording: StatusWording, signal?: AbortSignal): Invocation {
+function errorCode(body: unknown): string | undefined {
+  const code = isJsonObject(body) ? body.code : undefined;
+  return typeof code === "string" && ERROR_CODE_SHAPE.test(code) ? code : undefined;
+}
+
+export function openInvocation(
+  transport: ApiTransport,
+  wording: StatusWording,
+  signal?: AbortSignal,
+  options: InvocationOptions = {}
+): Invocation {
+  const budget = options.budget ?? CLIENT_LIMITS.callsPerToolInvocation;
   let calls = 0;
-  async function request(apiRequest: ApiRequest): Promise<JsonObject> {
-    if (calls >= CLIENT_LIMITS.callsPerToolInvocation) {
-      throw new BudgetError(`A tool may make at most ${CLIENT_LIMITS.callsPerToolInvocation} Aether API calls.`);
+  async function request(apiRequest: ApiRequest): Promise<ApiResult> {
+    if (calls >= budget) {
+      throw new BudgetError(`A tool may make at most ${budget} Aether API calls.`);
     }
     calls += 1;
-    const response = await transport(apiRequest, signal);
-    const code = isJsonObject(response.body) && typeof response.body.code === "string" ? response.body.code : undefined;
+    const response = await transport(
+      options.clientName === undefined ? apiRequest : { ...apiRequest, clientName: options.clientName },
+      signal
+    );
     if (response.status < 200 || response.status > 299) {
+      const code = errorCode(response.body);
       throw new ApiError(
         describeStatus(response.status, code, response.retryAfterSeconds, wording),
         response.status,
-        response.requestId
+        response.requestId,
+        code,
+        response.retryAfterSeconds
       );
     }
     if (!isJsonObject(response.body)) {
       throw new ApiError("The Aether API answered with a body this server cannot read.", 502, response.requestId);
     }
-    return response.body;
+    return { status: response.status, body: response.body };
   }
   return {
-    get: (path, query = {}) => request({ method: "GET", path, query }),
-    post: (path, body) => request({ method: "POST", path, ...(body === undefined ? {} : { body }) }),
+    get: async (path, query = {}) => (await request({ method: "GET", path, query })).body,
+    post: async (path, body) => (await request({ method: "POST", path, ...(body === undefined ? {} : { body }) })).body,
+    send: (method, path, body) => request({ method, path, ...(body === undefined ? {} : { body }) }),
   };
 }
 
@@ -152,13 +223,23 @@ export interface ApiClientOptions {
   log?: (text: string) => void;
 }
 
-export function createFetchTransport(options: ApiClientOptions): ApiTransport {
+export interface FetchTransport extends ApiTransport {
+  assertRoom(calls: number): void;
+}
+
+export function createFetchTransport(options: ApiClientOptions): FetchTransport {
   const { config, userAgent, cliVersion, fetchImpl = fetch, now = Date.now, log = () => {} } = options;
   const wording: StatusWording = { credential: "api_key", host: config.host };
   const recentCalls: number[] = [];
   let pausedUntil = 0;
   let unauthorizedUntil = 0;
   let unauthorizedMessage = "";
+
+  function dropExpiredCalls(at: number): void {
+    while (recentCalls.length > 0 && recentCalls[0] <= at - 60_000) {
+      recentCalls.shift();
+    }
+  }
 
   function spendBudget(): void {
     const at = now();
@@ -174,15 +255,28 @@ export function createFetchTransport(options: ApiClientOptions): ApiTransport {
         ).toISOString()} to leave it to CI.`
       );
     }
-    while (recentCalls.length > 0 && recentCalls[0] <= at - 60_000) {
-      recentCalls.shift();
-    }
+    dropExpiredCalls(at);
     if (recentCalls.length >= CLIENT_LIMITS.callsPerMinute) {
       throw new BudgetError(
         `This MCP server makes at most ${CLIENT_LIMITS.callsPerMinute} Aether API calls per minute, so it does not exhaust the budget your CI shares. Retry in a minute.`
       );
     }
     recentCalls.push(at);
+  }
+
+  function assertRoom(calls: number): void {
+    const at = now();
+    dropExpiredCalls(at);
+    const free = CLIENT_LIMITS.callsPerMinute - recentCalls.length;
+    if (free >= calls) {
+      return;
+    }
+    const freeAt = recentCalls[calls - free - 1] + 60_000;
+    throw new BudgetError(
+      `This tool needs up to ${calls} Aether API calls and this MCP server has ${free} left in its per-minute budget. Nothing was sent. Call it again after ${new Date(
+        freeAt
+      ).toISOString()}.`
+    );
   }
 
   function watchTenantBudget(headers: Headers): void {
@@ -196,7 +290,8 @@ export function createFetchTransport(options: ApiClientOptions): ApiTransport {
     pausedUntil = Math.min(Math.max(resetAt, at), at + CLIENT_LIMITS.maxPauseMs);
   }
 
-  return async function fetchTransport(apiRequest: ApiRequest, signal?: AbortSignal): Promise<ApiResponse> {
+  async function fetchTransport(apiRequest: ApiRequest, signal?: AbortSignal): Promise<ApiResponse> {
+    signal?.throwIfAborted();
     spendBudget();
 
     const target = new URL(config.baseUrl + apiRequest.path);
@@ -216,6 +311,7 @@ export function createFetchTransport(options: ApiClientOptions): ApiTransport {
           Accept: "application/json",
           "User-Agent": userAgent,
           "X-Aether-CLI-Version": cliVersion,
+          ...(apiRequest.clientName === undefined ? {} : { [CLIENT_NAME_HEADER]: apiRequest.clientName }),
           ...(sendsBody ? { "Content-Type": "application/json" } : {}),
         },
         ...(sendsBody ? { body: JSON.stringify(apiRequest.body) } : {}),
@@ -251,13 +347,22 @@ export function createFetchTransport(options: ApiClientOptions): ApiTransport {
       ...(requestId === undefined ? {} : { requestId }),
       ...(retryAfterSeconds === undefined ? {} : { retryAfterSeconds }),
     };
-  };
+  }
+
+  return Object.assign(fetchTransport, { assertRoom });
 }
 
-export function createStdioInvocations(options: ApiClientOptions): (signal?: AbortSignal) => Invocation {
+export interface StdioInvocations {
+  (signal?: AbortSignal, options?: InvocationOptions): Invocation;
+  assertRoom(calls: number): void;
+}
+
+export function createStdioInvocations(options: ApiClientOptions): StdioInvocations {
   const transport = createFetchTransport(options);
   const wording: StatusWording = { credential: "api_key", host: options.config.host };
-  return (signal?: AbortSignal) => openInvocation(transport, wording, signal);
+  const open = (signal?: AbortSignal, invocationOptions?: InvocationOptions) =>
+    openInvocation(transport, wording, signal, invocationOptions);
+  return Object.assign(open, { assertRoom: transport.assertRoom });
 }
 
 export function createApiClient(options: ApiClientOptions): (signal?: AbortSignal) => GetJson {

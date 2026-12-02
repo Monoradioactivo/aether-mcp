@@ -87,7 +87,7 @@ function grantsDeploy(access: KeyAccess): boolean | null {
   return grantedBy(access, (scope) => scope === DEPLOY_SCOPE);
 }
 
-function meetsWriteRequirements(access: KeyAccess): boolean | null {
+export function meetsWriteRequirements(access: KeyAccess): boolean | null {
   const deploys = grantsDeploy(access);
   if (deploys === false || access.approvalRequired === false) {
     return false;
@@ -96,10 +96,15 @@ function meetsWriteRequirements(access: KeyAccess): boolean | null {
 }
 
 function deploySentence(access: KeyAccess): string {
-  if (!access.scopes.includes(DEPLOY_SCOPE)) return "";
-  if (access.approvalRequired === true) return " It can change releases outside this server, each with an approval.";
-  if (access.approvalRequired === false) return " It can change releases outside this server without an approval.";
-  return " It can change releases outside this server.";
+  if (!access.scopes.includes(DEPLOY_SCOPE) || access.approvalRequired === true) return "";
+  if (access.approvalRequired === false) {
+    return " It can change releases outside this server without an approval, and this server's write tools refuse it.";
+  }
+  return " It can change releases outside this server, and this server's write tools refuse it until the server says the key requires approval.";
+}
+
+function scopesBeyondNeed(access: KeyAccess): string[] {
+  return scopesBeyondRead(access).filter((scope) => !(scope === DEPLOY_SCOPE && access.approvalRequired === true));
 }
 
 function appsSentence(access: KeyAccess): string {
@@ -125,10 +130,14 @@ export function keyWarnings(access: KeyAccess, now: number, credential: Credenti
     return oauthWarnings(access, now);
   }
   const warnings: string[] = [];
-  const extra = scopesBeyondRead(access);
+  const extra = scopesBeyondNeed(access);
   if (extra.length > 0) {
     const consequences = `${deploySentence(access)}${appsSentence(access)}`;
-    warnings.push(`The API key holds scopes beyond read, which is all these tools need: ${extra.join(", ")}.${consequences}`);
+    warnings.push(
+      `The API key holds scopes these tools do not need: ${extra.join(
+        ", "
+      )}. The read tools need read; the write tools need deploy on a key that requires approval.${consequences}`
+    );
   }
   if (grantsRead(access) === false) {
     warnings.push("The API key does not grant read, so the Aether API refuses the release tools.");
@@ -142,11 +151,29 @@ export function keyWarnings(access: KeyAccess, now: number, credential: Credenti
 const ACCESS_NOT_CHECKED = ["your role on each app, which limits every call as well"];
 const ACCESS_UNAVAILABLE = "This Aether server does not describe API keys, so the key's scopes and expiry are unavailable.";
 const WRITE_TOOLS_NOT_OFFERED =
-  "This version has no tools that change releases. They will need the deploy scope on a key that requires approval";
+  "This server offers no tools that change releases. Such tools need the deploy scope on a key that requires approval";
 const OAUTH_WRITE_TOOLS_NOT_OFFERED =
-  "This version has no tools that change releases. They will need the deploy scope, and every change through a connected client needs an approval";
+  "This server offers no tools that change releases. Such tools need the deploy scope, and every change through a connected client needs an approval";
+const WRITE_TOOLS_OFFERED =
+  "rollback_release, promote_release and update_release change releases, each only after a person approves the exact change on the dashboard. They need the deploy scope on a key that requires approval";
+const OAUTH_WRITE_TOOLS_OFFERED =
+  "rollback_release, promote_release and update_release change releases, each only after a person approves the exact change on the dashboard. They need the deploy scope";
 
-function writeToolsReason(meetsRequirements: boolean | null, credential: Credential): string {
+function offeredReason(meetsRequirements: boolean | null, credential: Credential): string {
+  if (credential === "oauth") {
+    if (meetsRequirements === true) return `${OAUTH_WRITE_TOOLS_OFFERED}, which this connection has.`;
+    if (meetsRequirements === false) return `${OAUTH_WRITE_TOOLS_OFFERED}, which this connection does not have, so they refuse.`;
+    return `${OAUTH_WRITE_TOOLS_OFFERED}; whether this connection has it is unknown, so they refuse.`;
+  }
+  if (meetsRequirements === true) return `${WRITE_TOOLS_OFFERED}, which this key has.`;
+  if (meetsRequirements === false) return `${WRITE_TOOLS_OFFERED}, which this key does not have, so they refuse it.`;
+  return `${WRITE_TOOLS_OFFERED}; whether this key has both is unknown, so they refuse it.`;
+}
+
+function writeToolsReason(meetsRequirements: boolean | null, credential: Credential, offered: boolean): string {
+  if (offered) {
+    return offeredReason(meetsRequirements, credential);
+  }
   if (credential === "oauth") {
     if (meetsRequirements === true) return `${OAUTH_WRITE_TOOLS_NOT_OFFERED}; this connection has the scope.`;
     if (meetsRequirements === false) return `${OAUTH_WRITE_TOOLS_NOT_OFFERED}; this connection does not have the scope.`;
@@ -157,7 +184,12 @@ function writeToolsReason(meetsRequirements: boolean | null, credential: Credent
   return `${WRITE_TOOLS_NOT_OFFERED}; whether this key has both is unknown.`;
 }
 
-export function describeAccess(access: KeyAccess | null, now: number, credential: Credential = "api_key"): JsonObject {
+export function describeAccess(
+  access: KeyAccess | null,
+  now: number,
+  credential: Credential = "api_key",
+  writeToolsOffered = false
+): JsonObject {
   const meetsRequirements = access && meetsWriteRequirements(access);
   return {
     available: access !== null,
@@ -167,7 +199,11 @@ export function describeAccess(access: KeyAccess | null, now: number, credential
     grantsDeploy: access && grantsDeploy(access),
     expiresAt: access && access.expiresAt,
     approvalRequired: access && access.approvalRequired,
-    writeTools: { offered: false, meetsRequirements, reason: writeToolsReason(meetsRequirements, credential) },
+    writeTools: {
+      offered: writeToolsOffered,
+      meetsRequirements,
+      reason: writeToolsReason(meetsRequirements, credential, writeToolsOffered),
+    },
     warnings: access ? keyWarnings(access, now, credential) : [ACCESS_UNAVAILABLE],
     notChecked: ACCESS_NOT_CHECKED,
   };

@@ -2,7 +2,7 @@ import { ApiError, BudgetError, JsonObject, transportFailureCode } from "./api-c
 import type { ProjectAccess } from "./project-files";
 import { getPrompt, listPrompts, PromptArgumentError } from "./prompts";
 import { listResources, readResource } from "./resources";
-import { publicTool, ToolApi, ToolDefinition, ToolInputError, validateArguments } from "./tools";
+import { CallContext, InputRequired, publicTool, ToolApi, ToolDefinition, ToolInputError, validateArguments } from "./tools";
 import { untrustedText } from "./text";
 
 export const PROTOCOL_VERSION = "2026-07-28";
@@ -65,6 +65,35 @@ export interface OpenedCall {
   projects?: ProjectAccess;
 }
 
+export interface CallOrigin {
+  clientName?: string;
+}
+
+function modernClientName(meta: JsonObject): string | undefined {
+  const info = meta["io.modelcontextprotocol/clientInfo"];
+  return isObject(info) && typeof info.name === "string" ? info.name : undefined;
+}
+
+function declaresUrlElicitation(meta: JsonObject): boolean {
+  const capabilities = meta["io.modelcontextprotocol/clientCapabilities"];
+  const elicitation = isObject(capabilities) ? capabilities.elicitation : undefined;
+  return isObject(elicitation) && isObject(elicitation.url);
+}
+
+function callContext(era: Era, params: JsonObject): { context: CallContext; origin: CallOrigin } {
+  if (era === "legacy" || !isObject(params._meta)) {
+    return { context: { urlElicitation: false }, origin: {} };
+  }
+  return {
+    context: {
+      urlElicitation: declaresUrlElicitation(params._meta),
+      ...(isObject(params.inputResponses) ? { inputResponses: params.inputResponses } : {}),
+      ...(params.requestState === undefined ? {} : { requestState: params.requestState }),
+    },
+    origin: { clientName: modernClientName(params._meta) },
+  };
+}
+
 export interface DispatcherHooks {
   serverInfo: ServerInfo;
   instructions: string;
@@ -72,7 +101,7 @@ export interface DispatcherHooks {
   listTools(): ToolDefinition[];
   findTool(name: unknown): ToolDefinition | undefined;
   prepareCall(tool: ToolDefinition): CallSetup | string;
-  openCall(tool: ToolDefinition, signal: AbortSignal): OpenedCall;
+  openCall(tool: ToolDefinition, signal: AbortSignal, origin: CallOrigin): OpenedCall;
   now: () => number;
   log: (text: string) => void;
 }
@@ -123,7 +152,7 @@ export function createDispatcherCore(hooks: DispatcherHooks): Dispatcher {
     if (typeof setup === "string") {
       return toolError(setup);
     }
-    const errors = validateArguments(tool.inputSchema, params.arguments, setup.colonArguments);
+    const errors = validateArguments(tool.inputSchema, params.arguments, setup.colonArguments, tool.freeTextArguments);
     if (errors.length > 0) {
       return toolError(`Invalid arguments: ${errors.join("; ")}.`);
     }
@@ -139,9 +168,26 @@ export function createDispatcherCore(hooks: DispatcherHooks): Dispatcher {
     toolError: (text: string) => JsonObject
   ): Promise<JsonObject | null> {
     try {
-      const { api, projects } = hooks.openCall(tool, signal);
-      const structured = await tool.run(api, (params.arguments as JsonObject | undefined) ?? {}, hooks.now, projects);
+      const { context, origin } = callContext(era, params);
+      const { api, projects } = hooks.openCall(tool, signal, origin);
+      const structured = await tool.run(api, (params.arguments as JsonObject | undefined) ?? {}, hooks.now, projects, context);
       if (signal.aborted) return null;
+      if (structured instanceof InputRequired) {
+        if (era !== "modern") {
+          hooks.log(`tool ${tool.name} asked for input outside the 2026-07-28 revision`);
+          return fail(id, JSONRPC_ERRORS.internalError, "Internal error.");
+        }
+        return {
+          jsonrpc: JSONRPC,
+          id,
+          result: {
+            resultType: "input_required",
+            inputRequests: structured.inputRequests,
+            requestState: structured.requestState,
+            _meta: resultMeta,
+          },
+        };
+      }
       return reply(era, id, {
         content: [{ type: "text", text: JSON.stringify(structured) }],
         structuredContent: structured,
