@@ -19,7 +19,7 @@
       "environmentVariables": [
         {
           "name": "AETHER_MCP_API_KEY",
-          "description": "Aether API key (aether_sk_live_…) with only the read scope",
+          "description": "Aether API key (aether_sk_live_…): read to read releases; deploy on a key that requires approval to change them",
           "isRequired": true,
           "isSecret": true
         },

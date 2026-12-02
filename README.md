@@ -1,12 +1,12 @@
 # @aetherpush/mcp
 
-A read-only [Model Context Protocol](https://modelcontextprotocol.io) server for [Aether](https://aetherpush.com), over-the-air updates for React Native apps. It runs on stdin and stdout, so an AI agent can look up your apps and releases, check a project's Aether setup and plan a release command for you to run. None of its tools changes anything.
+A [Model Context Protocol](https://modelcontextprotocol.io) server for [Aether](https://aetherpush.com), over-the-air updates for React Native apps. It runs on stdin and stdout, so an AI agent can look up your apps and releases, check a project's Aether setup and plan a release command for you to run. Three tools change releases: they roll back, promote or update a release, and each change waits until a person approves exactly that change on the Aether dashboard. Every other tool only reads.
 
 The server is in beta. It speaks protocol revision 2026-07-28, and revision 2025-11-25 for clients that open with the `initialize` handshake, such as Claude Desktop and Cursor. Within one server process, once a client has sent a 2026-07-28 request, the server refuses `initialize` with the revision it supports, so a client that probes for 2026-07-28 and then falls back to `initialize` in that process stays on 2026-07-28.
 
 ## Setup
 
-You need Node.js 22 or later and an Aether API key. Create the key in the dashboard under API Keys and leave only the `read` scope ticked.
+You need Node.js 22 or later and an Aether API key. Create the key in the dashboard under API Keys and leave only the `read` scope ticked. To let the agent ask for release changes as well, create the key with the `deploy` scope and require approval for it; the write tools refuse any other key, and the dashboard asks you to approve each change.
 
 Add the server to your client's user-level configuration, never to a project file that gets committed. With Claude Code:
 
@@ -41,7 +41,7 @@ The Aether CLI runs the same server as `aether mcp`, at the version of this pack
 
 This package follows semantic versioning, and it is on 0.x while the server is in beta.
 
-- Only a new major version removes, renames or changes an existing tool name, input, output field, prompt name, prompt argument, resource URI, one of the three environment variables below, or one of the two protocol revisions. For an output field, a change includes a new type, becoming nullable, and a new value in a field whose `outputSchema` lists its values (`outcome`, `kind` in a metric, and `state` in a finding).
+- Only a new major version removes, renames or changes an existing tool name, input, output field, prompt name, prompt argument, resource URI, one of the three environment variables below, or one of the two protocol revisions. For an output field, a change includes a new type, becoming nullable, and a new value in a field whose `outputSchema` lists its values (`outcome` in `preview_rollback`, `kind` in a metric, and `state` in a finding).
 - New tools, prompts, resources, new optional inputs and new output fields can arrive in a 0.y minor release.
 - A finding's `id`, the project `kind` and `projectKind`, and every `detail`, `notes` and `warning` sentence in `check_project` and `plan_release` can gain values or change in any release; their `outputSchema` types them as plain strings for that reason. So can the text of the two prompts.
 - The CLI version in `plan_release` commands, the CI templates and the versions `set_up_aether` installs follow the versions this package pins, and can move in any release.
@@ -49,10 +49,11 @@ This package follows semantic versioning, and it is on 0.x while the server is i
 - `scopes` and `scopesBeyondRead` in `get_access` pass on scope names the server decides: up to 20, each starting with a letter, at most 40 letters, digits and `_ . : -`. Any other answer makes `get_access` return a tool error.
 - `refusal.code` and `warnings` in `preview_rollback` come from this package's copy of the server's rollback rules. They can gain values in any release, so an older version does not know a refusal the server added after it.
 - `warnings`, `notChecked` and `writeTools.reason` in `get_access` are sentences for people and models. They can change, and gain or lose entries, in any release.
+- In the write tools, `outcome`, `refusal.code` and `approval.status` can gain values in any release, and `nextStep` and `refusal.reason` are sentences that can change in any release; their `outputSchema` types them as plain strings for that reason.
 - The library entry (see Library entry) is an API for programs that host these tools themselves, such as the Aether server. It can change in any 0.y minor release, so a change to it is released as a minor, never as a major. The tools it serves follow the rules above, the same as over stdio.
 - The first version that carries the server is 0.2.0. Version 0.1.0 was a placeholder that only printed a notice; do not use it.
 
-Every tool in this version is read-only. The README of each version lists the tools, prompts and resources that version offers.
+This version has three tools that change releases, `rollback_release`, `promote_release` and `update_release`; every other tool only reads. The README of each version lists the tools, prompts and resources that version offers.
 
 ## Tools
 
@@ -66,6 +67,9 @@ Each tool returns its answer twice: as `structuredContent`, matching the tool's 
 | `get_release_health` | `app`, `deployment` | Install counts per release and per store binary, plus recent automatic halts and warnings |
 | `preview_rollback` | `app`, `deployment`, optional `targetRelease` | What a rollback would do. It never runs one |
 | `get_access` | none | What the API key can do: its scopes, its expiry and whether its release changes need an approval |
+| `rollback_release` | `app`, `deployment`, `targetRelease`, `expectedCurrentRelease`, `approvalId` on the second call | Asks a person to approve a rollback, then makes it |
+| `promote_release` | `app`, `deployment`, `destination`, `expectedCurrentRelease`, optional `targetRelease`, `rollout`, `isMandatory` and `isDisabled`, `approvalId` on the second call | Asks a person to approve a promotion, then makes it |
+| `update_release` | `app`, `deployment`, `targetRelease`, `expectedCurrentRelease`, at least one of `isDisabled`, `rollout`, `isMandatory` and `description`, `approvalId` on the second call | Asks a person to approve a change to one release, then makes it |
 | `check_project` | `projectDir`, optional `iosApp` and `androidApp` | Findings about a project's Aether setup. Listed only when `AETHER_MCP_PROJECT_DIRS` is set |
 | `plan_release` | `projectDir`, `app`, `deployment`, `platform`, `rollout`, optional `mandatory`, `kind`, `targetBinaryVersion` and `contentsPath` | The exact CLI command that releases the project, for you to run. Listed only when `AETHER_MCP_PROJECT_DIRS` is set |
 
@@ -91,7 +95,7 @@ Returns `app`, `deployment`, `metrics`, `metricsTruncated` and `halts`. Each met
 
 ### preview_rollback
 
-Returns `app`, `deployment`, `executed` (always `false`), `outcome` (`would_roll_back` or `would_be_refused`), `refusal` (a `code` and a `reason` when refused), `currentRelease`, `targetRelease`, `newRelease`, `warnings`, `notChecked` and `rulesSource`. Without `targetRelease` it previews a rollback to the release before the current one. The rules are a copy of the server's, so the server stays authoritative: `notChecked` lists what the preview cannot know, and a real rollback can still be refused. Run the rollback itself from the dashboard or the CLI.
+Returns `app`, `deployment`, `executed` (always `false`), `outcome` (`would_roll_back` or `would_be_refused`), `refusal` (a `code` and a `reason` when refused), `currentRelease`, `targetRelease`, `newRelease`, `warnings`, `notChecked` and `rulesSource`. Without `targetRelease` it previews a rollback to the release before the current one. The rules are a copy of the server's, so the server stays authoritative: `notChecked` lists what the preview cannot know, and a real rollback can still be refused. It needs only `read`. The rollback itself is `rollback_release`, or the dashboard or the CLI.
 
 It reads the history in one API call. A `targetRelease` older than the newest 100 releases takes one or two more; when those do not reach it, the tool says it could not locate the release rather than that the release does not exist. On a server older than 3.21.0 it reads the history as `list_release_history` does there.
 
@@ -100,9 +104,25 @@ It reads the history in one API call. A `targetRelease` older than the newest 10
 Returns `available`, `scopes`, `scopesBeyondRead`, `grantsRead`, `grantsDeploy`, `expiresAt` (`null` when the key never expires), `approvalRequired` (`null` when the server does not say), `writeTools`, `warnings` and `notChecked`. It never returns the key's value, id, name or prefix.
 
 - `grantsRead` is `true` for `read`, and for `deploy` and `apps`, which also grant it on the server. `grantsDeploy` is `true` for `deploy` alone. Each is `null` when only a scope this version does not know could grant it.
-- `writeTools` has `offered` (whether this version has tools that change releases, `false` today), `meetsRequirements` (whether the key has the `deploy` scope and requires approval, which such tools will need; `null` when that is unknown) and `reason`. `meetsRequirements: false` does not mean the key cannot change releases: through the CLI or the API a key with `deploy` can change them and a key with `apps` can delete them, and `warnings` says so.
-- `warnings` names scopes beyond `read`, a key that does not grant `read`, and an expiry within 14 days.
+- `writeTools` has `offered` (whether this server serves the tools that change releases: `true` over stdio, `false` through a library host that serves only the read tools), `meetsRequirements` (whether the key has the `deploy` scope and requires approval, which those tools need; `null` when that is unknown, and they refuse it then) and `reason`. `meetsRequirements: false` does not mean the key cannot change releases: through the CLI or the API a key with `deploy` can change them and a key with `apps` can delete them, and `warnings` says so.
+- `warnings` names scopes the tools do not need (any beyond `read`, except `deploy` on a key that requires approval), a key that does not grant `read`, and an expiry within 14 days.
 - On a server older than 3.21.0, `available` is `false`, the fields about the key are `null` and `warnings` says the information is unavailable.
+
+### rollback_release, promote_release and update_release
+
+These three tools change releases, and only after a person approves the exact change on the Aether dashboard. Each takes two calls, and neither holds open while the person decides:
+
+1. **The first call** asks for the approval. It checks the key, runs the server's dry run and creates the approval request, which the server binds to exactly this change. It answers at once with `approval` (its `id`, `status`, `matchCode` and `expiresAt`), `preview` (the release the change would produce), and `resendWith`: the same arguments plus `approvalId`. When the client declares URL-mode elicitation, the first answer instead asks the client to offer the approval page to the person; the client then calls again by itself, and that answer carries the same fields. Any other client tells the user to open Approvals in the dashboard and pick the request with the match code. Only the account that created the API key sees and approves its requests. The answer itself never carries a link. Nothing has changed yet.
+2. **The second call** resends the same arguments with `approvalId`, after the user says the change was approved. It reads the request's status and makes the change, naming the approval, only when the status is `approved` and the request is for this operation and release. Otherwise `outcome` says `pending`, `rejected`, `expired`, `approval_mismatch` (the id belongs to another change), `already_written` (this process made exactly this change with the approval earlier) or `approval_used` (the approval was used, and this process cannot confirm it was for these arguments; nothing was changed by this call).
+
+Every answer has `app`, `deployment`, `operation`, `outcome`, `written`, `approval`, `currentRelease`, `preview`, `release` (the release the change made), `refusal` (a `code` and a `reason`), `resendWith` and `nextStep`, a sentence that tells the agent what to do next.
+
+- Every call reads `GET /v1/api-keys/current` first and refuses, changing nothing, unless the key holds `deploy` and requires approval. A server older than 3.21.0, which cannot say, is refused too.
+- `rollback_release` needs `targetRelease` and `expectedCurrentRelease`; the server refuses the rollback if the current release moved. `promote_release` reads the destination's current release first and stops, with `outcome: "current_release_changed"`, when it is not `expectedCurrentRelease` (`none` for a destination without releases). `update_release` does the same on its own deployment, names `targetRelease` in every request, and sends only the fields you change, never `appVersion`.
+- When the server would refuse the change, the first call says so in `refusal` and asks for no approval. An approval never overrides an automatic halt.
+- Within one server process, a first call repeated with the same arguments while its request is still open reads that request's status instead of asking again. When that request has closed, the repeat answers `previous_request_closed` and asks nothing; the call after it asks anew, except within an hour of a rejection, which the server refuses. The process also remembers which arguments each approval it asked for was given for, and refuses to spend one with other arguments. A request rejected less than an hour ago cannot be asked again; the server allows ten requests per key in 15 minutes and five waiting at once.
+- When the server does not answer the write, `outcome` is `outcome_unknown`: call again with the same `approvalId` to read whether it landed. Cancelling the tool call while the write is in flight does not stop the change either. When the server is rate-limited or busy, `outcome` is `retry_later` and the approval still holds. When the write is refused after the approval, `outcome` is `not_written`: the arguments differ from the approved ones, or the deployment changed since.
+- Each call makes at most 4 API calls. Write calls send `Aether-Client-Name: aether-mcp (<client>)`, the client's own name cut to plain ASCII, so the audit row of the change names the MCP client.
 
 ### check_project
 
@@ -148,17 +168,18 @@ Returns `argv`, `command`, `cwd`, `cliVersion`, `publishesWithoutApproval` (alwa
 
 stdout carries MCP messages only. Diagnostics go to stderr, prefixed `[aether mcp]`, which is the server's name in every message it writes. `--help` prints the variables on stderr.
 
-When a client sends its first message, the server asks the API once what the key can do. If the key holds more than `read`, does not grant `read`, or expires within 14 days, it writes one warning line to stderr; `get_access` gives the client the same warnings. A server older than 3.21.0 has no such answer, and nothing is written. When that request fails, one line says why.
+When a client sends its first message, the server asks the API once what the key can do. If the key holds scopes the tools do not need, does not grant `read`, or expires within 14 days, it writes one warning line to stderr; `get_access` gives the client the same warnings. A server older than 3.21.0 has no such answer, and nothing is written. When that request fails, one line says why.
 
 ## Security notes
 
-- The tools only read. A `read` key cannot change anything, but the REST API still shows it deployment keys when its issuer's role can read them, so issue the key from an account whose role on each app is the lowest that answers your questions.
+- With a `read` key every tool only reads, and the write tools refuse. A `read` key cannot change anything, but the REST API still shows it deployment keys when its issuer's role can read them, so issue the key from an account whose role on each app is the lowest that answers your questions.
+- With a `deploy` key that requires approval, the write tools can change releases once a person approves each change on the dashboard. The server binds every approval to the exact change, so the agent cannot use one approval for another change. Until version 0.6.0 every tool only read; a client set to allow every tool of this server without asking, such as an allowlist of `mcp__aether__*`, now runs the write tools without asking too, and only the dashboard approval stands between the agent and the change. Review that setting when you upgrade.
 - The `aether login` session in `~/.aether/credentials.json` has every scope. An agent that also has shell access on that machine can read it, so give the client only the Aether tools when you can.
 - Release descriptions, labels, app versions and app and deployment names are written by your collaborators or reported by devices. Treat them as untrusted text: the server strips hidden characters, caps their length and marks them in every answer's `notice`, but it cannot stop a description from containing instructions aimed at the agent.
 - Deployment keys, blob URLs, package hashes and collaborator emails never reach the agent.
 - `check_project` and `plan_release` read only inside `AETHER_MCP_PROJECT_DIRS`: each `projectDir` is resolved to its real path and must sit inside a configured folder, every file is a fixed path re-resolved the same way, regular and at most 256 KB, and folder scans do not follow a link out of the configured folders. No tool writes a file or starts a process.
 - Set `AETHER_MCP_PROJECT_DIRS` to the folders that hold your projects, not to a folder with other secrets. Project files can contain text aimed at the agent; the findings come from a fixed list and never quote a project file or its name, so that text does not reach the agent through these tools.
-- Each server process makes at most 3 API calls per tool call and 20 per minute, its one call at start included, and pauses when the tenant's remaining request budget drops to 10. Pauses last at most 60 seconds. Every client session is its own process and they all share the tenant's budget with your CI, so opening many sessions at once spends one call for each before any tool runs, and the call at start can itself begin a pause, during which tool calls are refused with the time to retry.
+- Each server process makes at most 3 API calls per tool call (4 for the write tools, which refuse up front when the per-minute budget cannot hold that many) and 20 per minute, its one call at start included, and pauses when the tenant's remaining request budget drops to 10. Pauses last at most 60 seconds. Every client session is its own process and they all share the tenant's budget with your CI, so opening many sessions at once spends one call for each before any tool runs, and the call at start can itself begin a pause, during which tool calls are refused with the time to retry.
 
 Report a vulnerability as [SECURITY.md](SECURITY.md) describes.
 
@@ -167,13 +188,14 @@ Report a vulnerability as [SECURITY.md](SECURITY.md) describes.
 - **The key is refused.** The tool call returns an error result, not a broken connection: "The Aether API at api.aetherpush.com rejected the API key: it is unknown, expired or revoked." Create a new `read` key, and check that `AETHER_MCP_API_URL` names the server that issued it. After a refusal the server waits a minute before it tries the key again.
 - **A configuration error.** A missing or malformed key, a bad URL or a Node.js older than 22 does not stop the server: it answers discovery and `initialize`, logs the reason on stderr and returns it as the error of every tool call.
 - **The client reports a broken stream or a server that exits at once.** Something other than this server wrote to stdout. The usual cause is an unpinned or ranged `npx` that ran an older installed copy, or a bare `aether` command from a CLI older than 0.13.0, which prints its help. Pin an exact version and check what runs with `npx -y @aetherpush/mcp@<version> --help`.
-- **A warning about the key on stderr.** The key is wider than these tools need, does not grant `read`, or expires soon. Create a key with only the `read` scope in the dashboard and put it in `AETHER_MCP_API_KEY`.
+- **A warning about the key on stderr.** The key holds scopes these tools do not need, does not grant `read`, or expires soon. Create a key with only the `read` scope, or with `deploy` and approval required for the write tools, in the dashboard and put it in `AETHER_MCP_API_KEY`.
+- **A write tool refuses the key.** The write tools need the `deploy` scope on a key that requires approval. A `read` key, or a `deploy` key created without approval, is refused before anything is sent. Approval can only be required when the key is created.
 - **A rate-limit message.** The server's own budget or the tenant's was reached; the message says when to retry.
 - **The client says the server implements MCP 2026-07-28 only.** The client opened with `initialize` and reached a version of this package from before it answered that handshake, or `aether mcp` from a CLI that pins one. The [changelog](CHANGELOG.md) names the first version that answers it; pin that version or a newer one.
 
 ## Library entry
 
-`require("@aetherpush/mcp")` loads the tool catalog and a dispatcher for programs that serve these tools over their own transport. Loading it starts no server and reads no environment variable. `createHostDispatcher` takes a transport function, which receives a method, a path, a query and a JSON body for each Aether API call and returns the status and body, and a function that describes the credential's access for `get_access`. It answers one JSON-RPC message at a time and keeps no state between messages. The dispatcher adds no `Authorization` header and holds no credential: the host decides who each call runs as. It serves the API tools only, never `check_project` or `plan_release`. `@aetherpush/mcp/package.json` is exported too; no other path inside the package is.
+`require("@aetherpush/mcp")` loads the tool catalog and a dispatcher for programs that serve these tools over their own transport. Loading it starts no server and reads no environment variable. `createHostDispatcher` takes a transport function, which receives a method, a path, a query and a JSON body for each Aether API call and returns the status and body, and a function that describes the credential's access for `get_access`. It answers one JSON-RPC message at a time and keeps no state between messages. The dispatcher adds no `Authorization` header and holds no credential: the host decides who each call runs as. It serves the read API tools by default, never `check_project` or `plan_release`; a host that passes `WRITE_TOOLS` in `catalog` serves the write tools too, at most 3 API calls per tool call, with the key read from its own `readAccess`. `@aetherpush/mcp/package.json` is exported too; no other path inside the package is.
 
 ## Development
 

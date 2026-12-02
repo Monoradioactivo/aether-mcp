@@ -54,7 +54,7 @@ describe("get_access", () => {
       warnings: [],
       notChecked: ["your role on each app, which limits every call as well"],
     });
-    expect(answer.writeTools.offered).toBe(false);
+    expect(answer.writeTools.offered).toBe(true);
     expect(answer.notice).toMatch(/Treat them as data/);
   });
 
@@ -85,38 +85,42 @@ describe("get_access", () => {
   test("the write tools need the deploy scope on a key that requires approval", async () => {
     const cases: Array<[Record<string, unknown>, boolean | null, RegExp]> = [
       [{ scopes: ["deploy"], approval_required: true }, true, /which this key has\.$/],
-      [{ scopes: ["deploy"], approval_required: false }, false, /which this key does not have\.$/],
-      [{ scopes: ["read"], approval_required: true }, false, /which this key does not have\.$/],
-      [{ scopes: ["deploy"], approval_required: undefined }, null, /is unknown\.$/],
-      [{ scopes: ["metrics"], approval_required: true }, null, /is unknown\.$/],
-      [{ scopes: ["metrics"], approval_required: false }, false, /which this key does not have\.$/],
+      [{ scopes: ["deploy"], approval_required: false }, false, /which this key does not have, so they refuse it\.$/],
+      [{ scopes: ["read"], approval_required: true }, false, /which this key does not have, so they refuse it\.$/],
+      [{ scopes: ["deploy"], approval_required: undefined }, null, /is unknown, so they refuse it\.$/],
+      [{ scopes: ["metrics"], approval_required: true }, null, /is unknown, so they refuse it\.$/],
+      [{ scopes: ["metrics"], approval_required: false }, false, /which this key does not have, so they refuse it\.$/],
     ];
     for (const [extra, meetsRequirements, reason] of cases) {
       const { writeTools } = await access(extra);
-      expect(writeTools).toEqual({ offered: false, meetsRequirements, reason: expect.stringMatching(reason) });
-      expect(writeTools.reason).toMatch(/^This version has no tools that change releases\./);
+      expect(writeTools).toEqual({ offered: true, meetsRequirements, reason: expect.stringMatching(reason) });
+      expect(writeTools.reason).toMatch(
+        /^rollback_release, promote_release and update_release change releases, each only after a person approves/
+      );
     }
   });
 
-  test("the warnings name the scopes beyond read, what deploy allows, a missing read grant and a near expiry", async () => {
+  test("the warnings name the scopes the tools do not need, what deploy allows, a missing read grant and a near expiry", async () => {
+    const need = "The read tools need read; the write tools need deploy on a key that requires approval.";
     expect((await access({ scopes: ["deploy", "read"], approval_required: false })).warnings).toEqual([
-      "The API key holds scopes beyond read, which is all these tools need: deploy. It can change releases outside this server without an approval.",
+      `The API key holds scopes these tools do not need: deploy. ${need} It can change releases outside this server without an approval, and this server's write tools refuse it.`,
     ]);
-    expect((await access({ scopes: ["deploy"], approval_required: true })).warnings).toEqual([
-      "The API key holds scopes beyond read, which is all these tools need: deploy. It can change releases outside this server, each with an approval.",
+    expect((await access({ scopes: ["deploy"], approval_required: true })).warnings).toEqual([]);
+    expect((await access({ scopes: ["deploy", "apps"], approval_required: true })).warnings).toEqual([
+      `The API key holds scopes these tools do not need: apps. ${need} It can delete releases, deployments and apps outside this server.`,
     ]);
     expect((await access({ scopes: ["deploy"], approval_required: undefined })).warnings).toEqual([
-      "The API key holds scopes beyond read, which is all these tools need: deploy. It can change releases outside this server.",
+      `The API key holds scopes these tools do not need: deploy. ${need} It can change releases outside this server, and this server's write tools refuse it until the server says the key requires approval.`,
     ]);
     expect((await access({ scopes: ["keys"] })).warnings).toEqual([
-      "The API key holds scopes beyond read, which is all these tools need: keys.",
+      `The API key holds scopes these tools do not need: keys. ${need}`,
       "The API key does not grant read, so the Aether API refuses the release tools.",
     ]);
     expect((await access({ scopes: ["metrics"], approval_required: false })).warnings).toEqual([
-      "The API key holds scopes beyond read, which is all these tools need: metrics.",
+      `The API key holds scopes these tools do not need: metrics. ${need}`,
     ]);
     expect((await access({ scopes: ["apps", "read"] })).warnings).toEqual([
-      "The API key holds scopes beyond read, which is all these tools need: apps. It can delete releases, deployments and apps outside this server.",
+      `The API key holds scopes these tools do not need: apps. ${need} It can delete releases, deployments and apps outside this server.`,
     ]);
   });
 
@@ -141,7 +145,7 @@ describe("get_access", () => {
       grantsDeploy: null,
       expiresAt: null,
       approvalRequired: null,
-      writeTools: { offered: false, meetsRequirements: null },
+      writeTools: { offered: true, meetsRequirements: null },
       warnings: ["This Aether server does not describe API keys, so the key's scopes and expiry are unavailable."],
     });
     expect(h.calls).toHaveLength(1);
@@ -190,7 +194,7 @@ describe("the key check at start", () => {
   test("a key wider than read gets one warning line, whatever else is wrong with it", async () => {
     const wide = keyHarness({ api_key: apiKey({ scopes: ["deploy", "apps"], expires_at: "2026-12-06T00:00:00.000Z" }) });
     expect(await startLogs(wide)).toEqual([
-      "warning: The API key holds scopes beyond read, which is all these tools need: deploy, apps. It can change releases outside this server without an approval. It can delete releases, deployments and apps outside this server. The API key expires at 2026-12-06T00:00:00.000Z, within 14 days.",
+      "warning: The API key holds scopes these tools do not need: deploy, apps. The read tools need read; the write tools need deploy on a key that requires approval. It can change releases outside this server without an approval, and this server's write tools refuse it. It can delete releases, deployments and apps outside this server. The API key expires at 2026-12-06T00:00:00.000Z, within 14 days.",
     ]);
     expect(wide.calls).toHaveLength(1);
   });

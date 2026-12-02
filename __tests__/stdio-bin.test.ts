@@ -130,7 +130,7 @@ describe("the built aether-mcp bin", () => {
     expect([...byId.keys()].sort()).toEqual([1, 2, 3, 4, 5]);
     expect(byId.get(1).result.supportedVersions).toEqual(["2026-07-28"]);
     expect(byId.get(1).result._meta["io.modelcontextprotocol/serverInfo"].version).toMatch(/^\d+\.\d+\.\d+/);
-    expect(byId.get(2).result.tools).toHaveLength(6);
+    expect(byId.get(2).result.tools).toHaveLength(9);
     expect(byId.get(3).result.structuredContent.apps).toEqual([{ name: "Shop", deployments: ["Production"] }]);
     expect(byId.get(4).result.isError).toBe(true);
     expect(byId.get(4).result.content[0].text).toMatch(/rejected the API key/);
@@ -160,7 +160,7 @@ describe("the built aether-mcp bin", () => {
     expect(byId.get(0).result.protocolVersion).toBe("2025-11-25");
     expect(byId.get(0).result.serverInfo.version).toMatch(/^\d+\.\d+\.\d+/);
     expect(Object.keys(byId.get(1).result)).toEqual(["tools"]);
-    expect(byId.get(1).result.tools).toHaveLength(6);
+    expect(byId.get(1).result.tools).toHaveLength(9);
     expect(byId.get(2).result.structuredContent.apps).toEqual([{ name: "Shop", deployments: ["Production"] }]);
     expect("resultType" in byId.get(2).result).toBe(false);
     expect(byId.get(3).result).toEqual({});
@@ -215,7 +215,7 @@ describe("the built aether-mcp bin", () => {
     expect(jsonRpcLines(result.stdout).map((m) => m.id)).toEqual([1]);
     const warnings = result.stderr.split("\n").filter((line) => line.includes("warning: "));
     expect(warnings).toEqual([
-      "[aether mcp] warning: The API key holds scopes beyond read, which is all these tools need: deploy. It can change releases outside this server without an approval.",
+      "[aether mcp] warning: The API key holds scopes these tools do not need: deploy. The read tools need read; the write tools need deploy on a key that requires approval. It can change releases outside this server without an approval, and this server's write tools refuse it.",
     ]);
     expect(result.stderr.includes(WIDE_KEY)).toBe(false);
     expect(hits.slice(hitsBefore)).toEqual([expect.stringMatching(/^GET \/v1\/api-keys\/current aether-mcp\//)]);
@@ -224,7 +224,7 @@ describe("the built aether-mcp bin", () => {
   test("a process nobody writes to makes no request", async () => {
     const hitsBefore = hits.length;
     const result = await run([], { AETHER_MCP_API_KEY: WIDE_KEY, AETHER_MCP_API_URL: url }, [], {
-      endStdinOn: /serving read-only tools/,
+      endStdinOn: /serving tools for/,
       endStdinDelayMs: 500,
     });
     expect(result.code).toBe(0);
@@ -282,7 +282,7 @@ describe("the built aether-mcp bin", () => {
     expect(result.code).toBe(0);
     expect(result.stdout).toBe("");
     expect(result.stderr).toMatch(/AETHER_API_URL is set but aether mcp reads AETHER_MCP_API_URL only/);
-    expect(result.stderr).toMatch(/serving read-only tools for https:\/\/api\.aetherpush\.com/);
+    expect(result.stderr).toMatch(/serving tools for https:\/\/api\.aetherpush\.com/);
   });
 
   test("--help prints the beta usage to stderr and exits 0", async () => {

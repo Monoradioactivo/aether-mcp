@@ -20,6 +20,9 @@ export const PACKAGE_VERSION = packageJson.version;
 export const REMOTE_INSTRUCTIONS =
   "Beta. Read-only access to Aether OTA releases for the account this connection signed in as: apps, the live release per deployment, release history, install health, a rollback dry run, and what this connection can do. Nothing here changes a release.";
 
+const REMOTE_WRITE_INSTRUCTIONS =
+  "Beta. Access to Aether OTA releases for the account this connection signed in as: apps, the live release per deployment, release history, install health, a rollback dry run, and what this connection can do. The tools that change releases do so only after a person approves the exact change on the Aether dashboard; use them only when the user asks for that change.";
+
 const HOST_WORDING: StatusWording = { credential: "oauth", host: "the Aether API" };
 
 export interface HostDispatcherOptions {
@@ -55,17 +58,18 @@ async function readHostAccess(readAccess: () => Promise<unknown>): Promise<KeyAc
 export function createHostDispatcher(options: HostDispatcherOptions): HostDispatcher {
   const { transport, readAccess, catalog = TOOLS, now = Date.now, log = () => {} } = options;
   const findTool = (name: unknown): ToolDefinition | undefined => catalog.find((candidate) => candidate.name === name);
+  const writeToolsServed = catalog.some((tool) => requiredScopeOf(tool) === "deploy");
 
   const core = createDispatcherCore({
     serverInfo: { name: "aether", title: "Aether", version: PACKAGE_VERSION },
-    instructions: REMOTE_INSTRUCTIONS,
+    instructions: writeToolsServed ? REMOTE_WRITE_INSTRUCTIONS : REMOTE_INSTRUCTIONS,
     toolsCacheScope: "public",
     listTools: () => catalog,
     findTool,
     prepareCall: () => ({}),
     openCall(_tool, signal) {
       const invocation = openInvocation(transport, HOST_WORDING, signal);
-      const api: ToolApi = { ...invocation, credential: "oauth", readAccess: () => readHostAccess(readAccess) };
+      const api: ToolApi = { ...invocation, credential: "oauth", readAccess: () => readHostAccess(readAccess), writeToolsServed };
       return { api };
     },
     now,

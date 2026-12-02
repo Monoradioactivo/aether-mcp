@@ -1,4 +1,5 @@
 export const DEFAULT_API_URL = "https://api.aetherpush.com";
+export const DEFAULT_DASHBOARD_ORIGIN = "https://dashboard.aetherpush.com";
 export const API_KEY_PREFIX = "aether_sk_live_";
 export const MINIMUM_NODE_MAJOR = 22;
 
@@ -25,7 +26,7 @@ export function readConfig(env: NodeJS.ProcessEnv, nodeVersion: string = process
   const apiKey = env.AETHER_MCP_API_KEY;
   if (!apiKey) {
     throw new ConfigError(
-      "AETHER_MCP_API_KEY is not set. Create an API key with only the read scope and pass it in the MCP client's env."
+      "AETHER_MCP_API_KEY is not set. Create an API key in the dashboard, with only the read scope unless you want the tools that change releases, and pass it in the MCP client's env."
     );
   }
   if (!apiKey.startsWith(API_KEY_PREFIX)) {

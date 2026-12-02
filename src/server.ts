@@ -1,7 +1,17 @@
 import { createInterface } from "readline";
 
-import { ApiError, BudgetError, createStdioInvocations, FetchImpl, Invocation, JsonObject, transportFailureCode } from "./api-client";
-import { ConfigError, configWarnings, DEFAULT_API_URL, McpConfig, readConfig } from "./config";
+import {
+  ApiError,
+  BudgetError,
+  clientNameHeaderValue,
+  createStdioInvocations,
+  FetchImpl,
+  Invocation,
+  JsonObject,
+  StdioInvocations,
+  transportFailureCode,
+} from "./api-client";
+import { ConfigError, configWarnings, DEFAULT_API_URL, DEFAULT_DASHBOARD_ORIGIN, McpConfig, readConfig } from "./config";
 import {
   Answer,
   createDispatcherCore,
@@ -17,23 +27,26 @@ import {
 import { keyWarnings, readKeyAccess } from "./key-access";
 import { LOCAL_COLON_ARGUMENTS, LOCAL_TOOL_NAMES, LOCAL_TOOLS } from "./local-tools";
 import { PROJECT_DIRS_VARIABLE, ProjectDirs, projectDirsNotice, ProjectDirsDeps, readProjectDirs } from "./project-dirs";
-import { ToolApi, ToolDefinition, TOOLS } from "./tools";
+import { ApprovalMemory, ToolApi, ToolDefinition, TOOLS } from "./tools";
 import { untrustedText } from "./text";
+import { ProcessApprovalMemory, withWriteTools, WRITE_TOOL_NAMES } from "./write-tools";
 
 export { LEGACY_PROTOCOL_VERSION, PROTOCOL_VERSION };
 
 const JSONRPC = "2.0";
 
+const API_TOOLS: ToolDefinition[] = withWriteTools(TOOLS);
+
 const INSTRUCTIONS =
-  "Beta. Read-only access to Aether OTA releases: apps, the live release per deployment, release history, install health, a rollback dry run, and what the API key can do. Nothing here changes a release. When the user sets AETHER_MCP_PROJECT_DIRS, it also reads React Native projects in those folders to check their Aether setup and to plan a release command that the user runs.";
+  "Beta. Access to Aether OTA releases: apps, the live release per deployment, release history, install health, a rollback dry run, and what the API key can do. Three tools change releases (rollback_release, promote_release, update_release), and only after a person approves the exact change on the Aether dashboard; use them only when the user asks for that change. When the user sets AETHER_MCP_PROJECT_DIRS, it also reads React Native projects in those folders to check their Aether setup and to plan a release command that the user runs.";
 
 export const USAGE = [
   "Usage: aether mcp",
   "",
-  "Beta. Runs a read-only Model Context Protocol server (revision 2026-07-28, and 2025-11-25 for clients that open with initialize) on stdin and stdout for MCP clients such as Claude Code, Claude Desktop and Cursor.",
+  "Beta. Runs a Model Context Protocol server (revision 2026-07-28, and 2025-11-25 for clients that open with initialize) on stdin and stdout for MCP clients such as Claude Code, Claude Desktop and Cursor. Its tools read releases; three of them change releases, each only after a person approves the change on the Aether dashboard.",
   "",
   "Environment:",
-  "  AETHER_MCP_API_KEY  An Aether API key (aether_sk_live_…). Give it only the read scope.",
+  "  AETHER_MCP_API_KEY  An Aether API key (aether_sk_live_…). The read scope is enough to read; changing releases needs the deploy scope on a key that requires approval.",
   `  AETHER_MCP_API_URL  The Aether server's root URL. Defaults to ${DEFAULT_API_URL}.`,
   `  ${PROJECT_DIRS_VARIABLE}  Optional. Folders, separated by the system path separator, whose React Native projects check_project and plan_release may read.`,
   "",
@@ -58,8 +71,24 @@ export interface McpServer {
   checkKey(signal: AbortSignal): Promise<void>;
 }
 
-function stdioToolApi(invocation: Invocation): ToolApi {
-  return { ...invocation, credential: "api_key", readAccess: () => readKeyAccess(invocation.get) };
+interface StdioSession {
+  invocations: StdioInvocations;
+  approvals: ApprovalMemory;
+  apiOrigin: string;
+  dashboardOrigin?: string;
+}
+
+function stdioToolApi(invocation: Invocation, session: StdioSession): ToolApi {
+  return {
+    ...invocation,
+    credential: "api_key",
+    readAccess: () => readKeyAccess(invocation.get),
+    writeToolsServed: true,
+    apiOrigin: session.apiOrigin,
+    ...(session.dashboardOrigin === undefined ? {} : { dashboardOrigin: session.dashboardOrigin }),
+    approvals: session.approvals,
+    assertRoom: session.invocations.assertRoom,
+  };
 }
 
 export function createServer(options: ServerOptions): McpServer {
@@ -74,9 +103,19 @@ export function createServer(options: ServerOptions): McpServer {
     }
     configError = error;
   }
-  const openInvocation: ((signal?: AbortSignal) => Invocation) | null = config
+  const openInvocation: StdioInvocations | null = config
     ? createStdioInvocations({ config, userAgent: `aether-mcp/${version}`, cliVersion: version, fetchImpl, now, log })
     : null;
+  const session: StdioSession | null =
+    config && openInvocation
+      ? {
+          invocations: openInvocation,
+          approvals: new ProcessApprovalMemory(),
+          apiOrigin: config.origin,
+          ...(config.origin === new URL(DEFAULT_API_URL).origin ? { dashboardOrigin: DEFAULT_DASHBOARD_ORIGIN } : {}),
+        }
+      : null;
+  let legacyClientName: string | undefined;
   const inFlight = new Map<RequestId, AbortController>();
   const serverInfo = { name: "aether", title: "Aether", version };
   let modernRequestSeen = false;
@@ -93,7 +132,7 @@ export function createServer(options: ServerOptions): McpServer {
   }
 
   function toolsFor(): ToolDefinition[] {
-    return readProjects().state === "enabled" ? [...TOOLS, ...LOCAL_TOOLS] : TOOLS;
+    return readProjects().state === "enabled" ? [...API_TOOLS, ...LOCAL_TOOLS] : API_TOOLS;
   }
 
   const isLocalTool = (tool: ToolDefinition): boolean => LOCAL_TOOL_NAMES.has(tool.name);
@@ -105,7 +144,7 @@ export function createServer(options: ServerOptions): McpServer {
     listTools: toolsFor,
     findTool(name) {
       const isLocal = typeof name === "string" && LOCAL_TOOL_NAMES.has(name);
-      return (isLocal ? toolsFor() : TOOLS).find((candidate) => candidate.name === name);
+      return (isLocal ? toolsFor() : API_TOOLS).find((candidate) => candidate.name === name);
     },
     prepareCall(tool) {
       if (configError || !openInvocation) {
@@ -113,13 +152,17 @@ export function createServer(options: ServerOptions): McpServer {
       }
       return isLocalTool(tool) ? { colonArguments: LOCAL_COLON_ARGUMENTS } : {};
     },
-    openCall(tool, signal) {
+    openCall(tool, signal, origin) {
       const projects = isLocalTool(tool) ? readProjects() : null;
       const access = projects?.state === "enabled" ? { dirs: projects.dirs, entries: projects.entries } : undefined;
-      if (!openInvocation) {
+      if (!openInvocation || !session) {
         throw new Error("aether mcp is not configured.");
       }
-      return { api: stdioToolApi(openInvocation(signal)), projects: access };
+      const invocation = openInvocation(signal, {
+        budget: tool.apiCallBudget,
+        ...(WRITE_TOOL_NAMES.has(tool.name) ? { clientName: clientNameHeaderValue(origin.clientName ?? legacyClientName) } : {}),
+      });
+      return { api: stdioToolApi(invocation, session), projects: access };
     },
     now,
     log,
@@ -181,7 +224,11 @@ export function createServer(options: ServerOptions): McpServer {
         return;
       }
       const { response, initialized } = dispatcher.initialize(id, params);
-      if (initialized) legacyInitialized = true;
+      if (initialized) {
+        legacyInitialized = true;
+        const info = isObject(params) && isObject(params.clientInfo) ? params.clientInfo : undefined;
+        legacyClientName = info && typeof info.name === "string" ? info.name : undefined;
+      }
       send(response);
       return;
     }
@@ -278,7 +325,7 @@ export function main(options: MainOptions): void {
   if (server.configError) {
     log(server.configError.message);
   } else if (server.config) {
-    log(`serving read-only tools for ${server.config.origin} (beta, MCP ${PROTOCOL_VERSION})`);
+    log(`serving tools for ${server.config.origin} (beta, MCP ${PROTOCOL_VERSION})`);
   }
   const keyCheck = new AbortController();
   let keyCheckState: "waiting" | "pending" | "settled" = "waiting";

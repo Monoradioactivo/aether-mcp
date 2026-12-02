@@ -1,5 +1,6 @@
 import { LEGACY_PROTOCOL_VERSION, PROTOCOL_VERSION, USAGE } from "../src/server";
-import { TOOLS } from "../src/tools";
+import { publicTool, TOOLS } from "../src/tools";
+import { withWriteTools } from "../src/write-tools";
 import { ENV, harness, jsonResponse, KEY, META, pkg, STUB_URL, windowServerHistory } from "./helpers";
 
 describe("aether mcp protocol", () => {
@@ -83,7 +84,7 @@ describe("aether mcp protocol", () => {
     expect(await h.send("   ")).toEqual([]);
   });
 
-  test("tools/list returns the six read-only tools with valid schemas, under 10 KB", async () => {
+  test("tools/list returns the six read tools under 10 KB and the three write tools under 12 KB, with valid schemas", async () => {
     const [response] = await harness().send({ jsonrpc: "2.0", id: 1, method: "tools/list", params: { _meta: META } });
     const tools = response.result.tools;
     expect(response.result.resultType).toBe("complete");
@@ -95,16 +96,27 @@ describe("aether mcp protocol", () => {
       "get_release_health",
       "preview_rollback",
       "get_access",
+      "rollback_release",
+      "promote_release",
+      "update_release",
     ]);
     for (const tool of tools) {
       expect(tool.name).toMatch(/^[A-Za-z0-9_.-]{1,128}$/);
       expect(tool.inputSchema.type).toBe("object");
       expect(tool.inputSchema.additionalProperties).toBe(false);
       expect(tool.outputSchema.type).toBe("object");
-      expect(tool.annotations.readOnlyHint).toBe(true);
       expect("run" in tool).toBe(false);
+      expect("requiredScope" in tool).toBe(false);
+      expect("apiCallBudget" in tool).toBe(false);
     }
-    expect(Buffer.byteLength(JSON.stringify(response.result.tools))).toBeLessThan(10_240);
+    for (const tool of tools.slice(0, 6)) {
+      expect(tool.annotations.readOnlyHint).toBe(true);
+    }
+    for (const tool of tools.slice(6)) {
+      expect(tool.annotations).toMatchObject({ readOnlyHint: false, destructiveHint: true, idempotentHint: false });
+    }
+    expect(Buffer.byteLength(JSON.stringify(tools.slice(0, 6)))).toBeLessThan(10_240);
+    expect(Buffer.byteLength(JSON.stringify(tools.slice(6)))).toBeLessThan(12_288);
     const [cursor] = await harness().send({ jsonrpc: "2.0", id: 2, method: "tools/list", params: { _meta: META, cursor: "x" } });
     expect(cursor.error.code).toBe(-32602);
   });
@@ -209,7 +221,7 @@ describe("aether mcp 2025-11-25 handshake", () => {
     expect(await h.send({ jsonrpc: "2.0", method: "notifications/initialized" })).toEqual([]);
     const [list] = await h.send({ jsonrpc: "2.0", id: 1, method: "tools/list" });
     expect(Object.keys(list.result)).toEqual(["tools"]);
-    expect(list.result.tools).toEqual(TOOLS.map(({ run: _run, ...definition }) => definition));
+    expect(list.result.tools).toEqual(withWriteTools(TOOLS).map(publicTool));
     const [call] = await h.send({
       jsonrpc: "2.0",
       id: 2,

@@ -49,7 +49,7 @@ export interface ReleaseProjection {
   releaseMethod: string | null;
 }
 
-function isObject(value: unknown): value is JsonObject {
+export function isObject(value: unknown): value is JsonObject {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
@@ -80,7 +80,7 @@ export function projectRelease(pkg: unknown, descriptionCap: TextCap = DETAIL_DE
 
 const segment = (value: string): string => encodeURIComponent(value);
 
-function deploymentPath(app: string, deployment: string): string {
+export function deploymentPath(app: string, deployment: string): string {
   return `/apps/${segment(app)}/deployments/${segment(deployment)}`;
 }
 
@@ -226,22 +226,22 @@ function isOldestFirst(history: JsonObject[]): boolean {
   return orders.every((order, index) => index === 0 || order > orders[index - 1]);
 }
 
-const appProperty = {
+export const appProperty: InputProperty = {
   type: "string",
   minLength: 1,
   maxLength: TOOL_LIMITS.nameLength,
   description: "App name exactly as list_apps returns it.",
 };
-const deploymentProperty = {
+export const deploymentProperty: InputProperty = {
   type: "string",
   minLength: 1,
   maxLength: TOOL_LIMITS.nameLength,
   description: "Deployment name, for example Production or Staging.",
 };
-const nullableString = { type: ["string", "null"] };
+export const nullableString = { type: ["string", "null"] };
 const nullableStrings = { type: ["array", "null"], items: { type: "string" } };
 const nullableBoolean = { type: ["boolean", "null"] };
-const releaseSchema = {
+export const releaseSchema = {
   type: ["object", "null"],
   properties: {
     label: nullableString,
@@ -260,6 +260,7 @@ const readOnly = { readOnlyHint: true, idempotentHint: true, openWorldHint: fals
 export interface InputProperty {
   type: string;
   enum?: readonly string[];
+  pattern?: string;
   minLength?: number;
   maxLength?: number;
   minimum?: number;
@@ -279,9 +280,41 @@ export type ToolArguments = Record<string, unknown>;
 
 export type RequiredScope = "read" | "deploy";
 
+export interface RememberedApproval {
+  approvalId: string;
+  expiresAt: number;
+}
+
+export interface ApprovalMemory {
+  recall(key: string, now: number): RememberedApproval | undefined;
+  remember(key: string, approval: RememberedApproval): void;
+  forget(key: string): void;
+  issuedFor(approvalId: string): ReadonlySet<string> | undefined;
+}
+
 export interface ToolApi extends Invocation {
   credential: Credential;
   readAccess(): Promise<KeyAccess | null>;
+  writeToolsServed: boolean;
+  apiOrigin?: string;
+  dashboardOrigin?: string;
+  approvals?: ApprovalMemory;
+  assertRoom?(calls: number): void;
+}
+
+export interface CallContext {
+  urlElicitation: boolean;
+  inputResponses?: JsonObject;
+  requestState?: unknown;
+}
+
+export const NO_CALL_CONTEXT: CallContext = { urlElicitation: false };
+
+export class InputRequired {
+  constructor(
+    public readonly inputRequests: JsonObject,
+    public readonly requestState: string
+  ) {}
 }
 
 export interface ToolDefinition {
@@ -292,16 +325,24 @@ export interface ToolDefinition {
   outputSchema: JsonObject;
   annotations: JsonObject;
   requiredScope?: RequiredScope;
-  run(api: ToolApi, args: ToolArguments, now: () => number, projects?: ProjectAccess): Promise<JsonObject>;
+  apiCallBudget?: number;
+  freeTextArguments?: ReadonlySet<string>;
+  run(
+    api: ToolApi,
+    args: ToolArguments,
+    now: () => number,
+    projects?: ProjectAccess,
+    call?: CallContext
+  ): Promise<JsonObject | InputRequired>;
 }
 
-export type PublicTool = Omit<ToolDefinition, "run" | "requiredScope">;
+export type PublicTool = Omit<ToolDefinition, "run" | "requiredScope" | "apiCallBudget" | "freeTextArguments">;
 
 export function requiredScopeOf(tool: ToolDefinition): RequiredScope {
   return tool.requiredScope ?? "read";
 }
 
-function stringArgument(args: ToolArguments, name: string): string {
+export function stringArgument(args: ToolArguments, name: string): string {
   return args[name] as string;
 }
 
@@ -551,7 +592,7 @@ export const TOOLS: ToolDefinition[] = [
     name: "preview_rollback",
     title: "Preview a rollback (dry run)",
     description:
-      "Dry run only: work out what rolling a deployment back would do, without changing anything. Without targetRelease it previews a rollback to the release before the current one. It never performs the rollback; the user runs it from the dashboard or the CLI after reviewing the preview.",
+      "Dry run only: work out what rolling a deployment back would do, without changing anything. Without targetRelease it previews a rollback to the release before the current one. It never performs the rollback itself: when the user asks for the rollback and this server lists a tool that performs one, use that tool; otherwise the user runs it from the dashboard or the CLI.",
     inputSchema: {
       type: "object",
       properties: {
@@ -598,7 +639,7 @@ export const TOOLS: ToolDefinition[] = [
     name: "get_access",
     title: "Get what the API key can do",
     description:
-      "Show what the configured Aether API key can do: its scopes, when it expires and whether its release changes need an approval. Use it only when the user asks about the key or its permissions, or after a call was refused for lack of scope. No other tool needs it first, and a request to change a release does not either: this server has no tools that change releases.",
+      "Show what the configured Aether API key can do: its scopes, when it expires and whether its release changes need an approval. Use it only when the user asks about the key or its permissions, or after a call was refused for lack of scope. No other tool needs it first, and a request to change a release does not either: a tool that changes releases checks the key itself.",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
     outputSchema: {
       type: "object",
@@ -635,7 +676,10 @@ export const TOOLS: ToolDefinition[] = [
     },
     annotations: { title: "Get what the API key can do", ...readOnly },
     async run(api, _args, now) {
-      return { ...describeAccess(await api.readAccess(), now(), api.credential), notice: UNTRUSTED_NOTICE };
+      return {
+        ...describeAccess(await api.readAccess(), now(), api.credential, api.writeToolsServed),
+        notice: UNTRUSTED_NOTICE,
+      };
     },
   },
 ];
@@ -725,7 +769,12 @@ export function previewRollback(history: JsonObject[], targetLabel?: string): Js
 
 const NO_COLON_ARGUMENTS: ReadonlySet<string> = new Set();
 
-export function validateArguments(schema: InputSchema, args: unknown, colonArguments: ReadonlySet<string> = NO_COLON_ARGUMENTS): string[] {
+export function validateArguments(
+  schema: InputSchema,
+  args: unknown,
+  colonArguments: ReadonlySet<string> = NO_COLON_ARGUMENTS,
+  freeTextArguments: ReadonlySet<string> = NO_COLON_ARGUMENTS
+): string[] {
   const given = args === undefined ? {} : args;
   if (given === null || typeof given !== "object" || Array.isArray(given)) {
     return ["arguments must be an object"];
@@ -751,12 +800,14 @@ export function validateArguments(schema: InputSchema, args: unknown, colonArgum
       const length = codePointLength(value);
       if (length < (property.minLength ?? 0) || length > (property.maxLength ?? Number.POSITIVE_INFINITY)) {
         errors.push(`${name} must be ${property.minLength} to ${property.maxLength} characters`);
-      } else if (value === "." || value === "..") {
+      } else if ((value === "." || value === "..") && !freeTextArguments.has(name)) {
         errors.push(`${name} must not be a dot path segment`);
-      } else if (value.includes(":") && !colonArguments.has(name)) {
+      } else if (value.includes(":") && !colonArguments.has(name) && !freeTextArguments.has(name)) {
         errors.push(`${name} must not contain a colon; apps shared under an owner's address cannot be reached through this server`);
       } else if (property.enum && !property.enum.includes(value)) {
         errors.push(`${name} must be one of ${property.enum.join(", ")}`);
+      } else if (property.pattern && !new RegExp(property.pattern, "u").test(value)) {
+        errors.push(`${name} must match ${property.pattern}`);
       }
     }
     if (property.type === "boolean" && typeof value !== "boolean") {
@@ -777,6 +828,12 @@ export function validateArguments(schema: InputSchema, args: unknown, colonArgum
 }
 
 export function publicTool(tool: ToolDefinition): PublicTool {
-  const { run: _run, requiredScope: _requiredScope, ...definition } = tool;
+  const {
+    run: _run,
+    requiredScope: _requiredScope,
+    apiCallBudget: _apiCallBudget,
+    freeTextArguments: _freeTextArguments,
+    ...definition
+  } = tool;
   return definition;
 }

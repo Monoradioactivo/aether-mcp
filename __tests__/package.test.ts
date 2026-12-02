@@ -246,6 +246,7 @@ describe("the packed tarball", () => {
           "PROTOCOL_VERSION",
           "REMOTE_INSTRUCTIONS",
           "TOOLS",
+          "WRITE_TOOLS",
           "carriesModernVersion",
           "createHostDispatcher",
           "publicTool",
