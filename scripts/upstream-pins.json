@@ -1,0 +1,23 @@
+{
+  "cli": {
+    "repository": "Monoradioactivo/aether-cli",
+    "commit": "0fb858fd9ce6b42f565799b65f6bc8bb5c1f47b9"
+  },
+  "action": {
+    "repository": "Monoradioactivo/aetherpush-deploy-action",
+    "tag": "v0.7.4",
+    "commit": "18d64317ffddc20956cbcb5cb8a20360407fd107"
+  },
+  "sdk": {
+    "repository": "Monoradioactivo/aetherpush-sdk",
+    "tag": "v1.3.3",
+    "commit": "81710ab031690fdb77939b1ff243d85823ea70d3",
+    "package": "@aetherpush/react-native-code-push"
+  },
+  "plugin": {
+    "repository": "Monoradioactivo/aether-expo-plugin",
+    "tag": "v1.0.2",
+    "commit": "5d4cf4dd4880ef9761adb94ec6f9bdefb1c2e1d9",
+    "package": "@aetherpush/expo-code-push-plugin"
+  }
+}
