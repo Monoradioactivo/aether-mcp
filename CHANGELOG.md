@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.7.0](https://github.com/Monoradioactivo/aether-mcp/compare/v0.6.0...v0.7.0) (2026-12-02)
+
+
+### Features
+
+* **tools:** a client that allows every aether tool without asking now runs these write tools without asking too; each change still waits for the dashboard approval ([324c13c](https://github.com/Monoradioactivo/aether-mcp/commit/324c13c5402046d4bef13879b24d7c0a8c6e9089))
+* **tools:** add rollback, promote and update tools that wait for a dashboard approval ([324c13c](https://github.com/Monoradioactivo/aether-mcp/commit/324c13c5402046d4bef13879b24d7c0a8c6e9089))
+
 ## [0.6.0](https://github.com/Monoradioactivo/aether-mcp/compare/v0.5.0...v0.6.0) (2026-12-02)
 
 
