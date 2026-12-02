@@ -27,6 +27,10 @@
           "name": "AETHER_MCP_API_URL",
           "description": "Aether API root URL, https only",
           "default": "https://api.aetherpush.com"
+        },
+        {
+          "name": "AETHER_MCP_PROJECT_DIRS",
+          "description": "Folders whose React Native projects check_project and plan_release may read"
         }
       ]
     }

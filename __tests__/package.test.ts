@@ -137,12 +137,18 @@ describe("the MCP Registry manifest", () => {
     expect(registryManifest.description.length).toBeLessThanOrEqual(REGISTRY_DESCRIPTION_MAX);
   });
 
-  it("declares the two environment variables of the tool contract, the key as a required secret", () => {
+  it("declares the three environment variables of the tool contract, the key as a required secret", () => {
     const variables = registryPackage.environmentVariables;
-    expect(variables.map((variable: { name: string }) => variable.name)).toEqual(["AETHER_MCP_API_KEY", "AETHER_MCP_API_URL"]);
+    expect(variables.map((variable: { name: string }) => variable.name)).toEqual([
+      "AETHER_MCP_API_KEY",
+      "AETHER_MCP_API_URL",
+      "AETHER_MCP_PROJECT_DIRS",
+    ]);
     expect(variables[0]).toMatchObject({ isRequired: true, isSecret: true });
     expect(variables[1]).not.toHaveProperty("isRequired");
     expect(variables[1].default).toBe(DEFAULT_API_URL);
+    expect(variables[2]).not.toHaveProperty("isRequired");
+    expect(variables[2]).not.toHaveProperty("default");
   });
 
   it("names this repository, as package.json does", () => {

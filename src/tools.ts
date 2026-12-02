@@ -1,5 +1,6 @@
 import type { GetJson, JsonObject } from "./api-client";
 import { describeAccess, readKeyAccess } from "./key-access";
+import type { ProjectAccess } from "./project-files";
 import { codePointLength, fitToByteBudget, untrustedText } from "./text";
 
 export const TOOL_LIMITS = {
@@ -258,6 +259,7 @@ const readOnly = { readOnlyHint: true, idempotentHint: true, openWorldHint: fals
 
 export interface InputProperty {
   type: string;
+  enum?: readonly string[];
   minLength?: number;
   maxLength?: number;
   minimum?: number;
@@ -282,7 +284,7 @@ export interface ToolDefinition {
   inputSchema: InputSchema;
   outputSchema: JsonObject;
   annotations: JsonObject;
-  run(get: GetJson, args: ToolArguments, now: () => number): Promise<JsonObject>;
+  run(get: GetJson, args: ToolArguments, now: () => number, projects?: ProjectAccess): Promise<JsonObject>;
 }
 
 function stringArgument(args: ToolArguments, name: string): string {
@@ -707,7 +709,9 @@ export function previewRollback(history: JsonObject[], targetLabel?: string): Js
   };
 }
 
-export function validateArguments(schema: InputSchema, args: unknown): string[] {
+const NO_COLON_ARGUMENTS: ReadonlySet<string> = new Set();
+
+export function validateArguments(schema: InputSchema, args: unknown, colonArguments: ReadonlySet<string> = NO_COLON_ARGUMENTS): string[] {
   const given = args === undefined ? {} : args;
   if (given === null || typeof given !== "object" || Array.isArray(given)) {
     return ["arguments must be an object"];
@@ -735,9 +739,14 @@ export function validateArguments(schema: InputSchema, args: unknown): string[] 
         errors.push(`${name} must be ${property.minLength} to ${property.maxLength} characters`);
       } else if (value === "." || value === "..") {
         errors.push(`${name} must not be a dot path segment`);
-      } else if (value.includes(":")) {
+      } else if (value.includes(":") && !colonArguments.has(name)) {
         errors.push(`${name} must not contain a colon; apps shared under an owner's address cannot be reached through this server`);
+      } else if (property.enum && !property.enum.includes(value)) {
+        errors.push(`${name} must be one of ${property.enum.join(", ")}`);
       }
+    }
+    if (property.type === "boolean" && typeof value !== "boolean") {
+      errors.push(`${name} must be true or false`);
     }
     if (property.type === "integer") {
       if (!Number.isInteger(value)) {

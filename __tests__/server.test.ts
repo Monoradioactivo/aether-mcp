@@ -7,7 +7,7 @@ describe("aether mcp protocol", () => {
     const [response] = await harness().send({ jsonrpc: "2.0", id: "d", method: "server/discover", params: { _meta: META } });
     expect(response.id).toBe("d");
     expect(response.result.supportedVersions).toEqual([PROTOCOL_VERSION]);
-    expect(response.result.capabilities).toEqual({ tools: {} });
+    expect(response.result.capabilities).toEqual({ tools: {}, prompts: {}, resources: {} });
     expect(response.result.resultType).toBe("complete");
     expect(typeof response.result.ttlMs).toBe("number");
     expect(response.result.cacheScope).toBe("public");
@@ -77,7 +77,7 @@ describe("aether mcp protocol", () => {
     expect("id" in parse).toBe(false);
     expect((await h.send({ id: 1, method: "tools/list" }))[0].error.code).toBe(-32600);
     expect((await h.send({ jsonrpc: "2.0", id: null, method: "tools/list", params: { _meta: META } }))[0].error.code).toBe(-32600);
-    expect((await h.send({ jsonrpc: "2.0", id: 4, method: "prompts/list", params: { _meta: META } }))[0].error.code).toBe(-32601);
+    expect((await h.send({ jsonrpc: "2.0", id: 4, method: "completion/complete", params: { _meta: META } }))[0].error.code).toBe(-32601);
     expect(await h.send({ jsonrpc: "2.0", method: "notifications/whatever" })).toEqual([]);
     expect(await h.send({ jsonrpc: "2.0", id: 9, result: {} })).toEqual([]);
     expect(await h.send("   ")).toEqual([]);
@@ -180,7 +180,7 @@ describe("aether mcp 2025-11-25 handshake", () => {
       id: 0,
       result: {
         protocolVersion: LEGACY_PROTOCOL_VERSION,
-        capabilities: { tools: {} },
+        capabilities: { tools: {}, prompts: {}, resources: {} },
         serverInfo: { name: "aether", title: "Aether", version: "9.9.9" },
         instructions: expect.stringMatching(/^Beta\./),
       },
@@ -236,7 +236,7 @@ describe("aether mcp 2025-11-25 handshake", () => {
     expect((await h.send({ jsonrpc: "2.0", id: 3, method: "tools/list", params: { cursor: "x" } }))[0].error.code).toBe(-32602);
     expect((await h.send({ jsonrpc: "2.0", id: 4, method: "tools/list", params: [] }))[0].error.code).toBe(-32602);
     expect((await h.send({ jsonrpc: "2.0", id: 5, method: "server/discover" }))[0].error.code).toBe(-32601);
-    expect((await h.send({ jsonrpc: "2.0", id: 6, method: "resources/list" }))[0].error.code).toBe(-32601);
+    expect((await h.send({ jsonrpc: "2.0", id: 6, method: "completion/complete" }))[0].error.code).toBe(-32601);
   });
 
   test("a legacy configuration error is a tool error without the 2026-07-28 fields", async () => {

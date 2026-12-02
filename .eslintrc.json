@@ -1,5 +1,6 @@
 {
   "root": true,
+  "ignorePatterns": ["src/upstream.generated.ts"],
   "parser": "@typescript-eslint/parser",
   "parserOptions": {
     "ecmaVersion": "2022",

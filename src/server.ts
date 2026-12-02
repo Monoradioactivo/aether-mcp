@@ -3,7 +3,11 @@ import { createInterface } from "readline";
 import { ApiError, BudgetError, createApiClient, FetchImpl, GetJson, JsonObject, transportFailureCode } from "./api-client";
 import { ConfigError, configWarnings, DEFAULT_API_URL, McpConfig, readConfig } from "./config";
 import { keyWarnings, readKeyAccess } from "./key-access";
-import { publicTool, ToolInputError, TOOLS, validateArguments } from "./tools";
+import { LOCAL_COLON_ARGUMENTS, LOCAL_TOOL_NAMES, LOCAL_TOOLS } from "./local-tools";
+import { PROJECT_DIRS_VARIABLE, ProjectDirs, projectDirsNotice, ProjectDirsDeps, readProjectDirs } from "./project-dirs";
+import { getPrompt, listPrompts, PromptArgumentError } from "./prompts";
+import { listResources, readResource } from "./resources";
+import { publicTool, ToolDefinition, ToolInputError, TOOLS, validateArguments } from "./tools";
 import { untrustedText } from "./text";
 
 export const PROTOCOL_VERSION = "2026-07-28";
@@ -15,11 +19,14 @@ const INVALID_REQUEST = -32600;
 const METHOD_NOT_FOUND = -32601;
 const INVALID_PARAMS = -32602;
 const INTERNAL_ERROR = -32603;
+const LEGACY_RESOURCE_NOT_FOUND = -32002;
 const UNSUPPORTED_PROTOCOL_VERSION = -32022;
 const LIST_TTL_MS = 3_600_000;
 
+const CAPABILITIES = { tools: {}, prompts: {}, resources: {} };
+
 const INSTRUCTIONS =
-  "Beta. Read-only access to Aether OTA releases: apps, the live release per deployment, release history, install health, a rollback dry run, and what the API key can do. Nothing here changes a release.";
+  "Beta. Read-only access to Aether OTA releases: apps, the live release per deployment, release history, install health, a rollback dry run, and what the API key can do. Nothing here changes a release. When the user sets AETHER_MCP_PROJECT_DIRS, it also reads React Native projects in those folders to check their Aether setup and to plan a release command that the user runs.";
 
 export const USAGE = [
   "Usage: aether mcp",
@@ -29,6 +36,7 @@ export const USAGE = [
   "Environment:",
   "  AETHER_MCP_API_KEY  An Aether API key (aether_sk_live_…). Give it only the read scope.",
   `  AETHER_MCP_API_URL  The Aether server's root URL. Defaults to ${DEFAULT_API_URL}.`,
+  `  ${PROJECT_DIRS_VARIABLE}  Optional. Folders, separated by the system path separator, whose React Native projects check_project and plan_release may read.`,
   "",
   "stdout carries MCP messages only; diagnostics go to stderr.",
 ].join("\n");
@@ -44,6 +52,7 @@ export interface ServerOptions {
   fetchImpl?: FetchImpl;
   now?: () => number;
   nodeVersion?: string;
+  projectDirsDeps?: ProjectDirsDeps;
 }
 
 export interface McpServer {
@@ -62,7 +71,7 @@ function isRequestId(value: unknown): value is RequestId {
 }
 
 export function createServer(options: ServerOptions): McpServer {
-  const { env, version, write, log = () => {}, fetchImpl, now = Date.now, nodeVersion } = options;
+  const { env, version, write, log = () => {}, fetchImpl, now = Date.now, nodeVersion, projectDirsDeps } = options;
   let config: McpConfig | null = null;
   let configError: ConfigError | null = null;
   try {
@@ -81,6 +90,20 @@ export function createServer(options: ServerOptions): McpServer {
   const resultMeta = { "io.modelcontextprotocol/serverInfo": serverInfo };
   let modernRequestSeen = false;
   let legacyInitialized = false;
+  let projectDirs: ProjectDirs | null = null;
+
+  function readProjects(): ProjectDirs {
+    if (!projectDirs) {
+      projectDirs = readProjectDirs(env, projectDirsDeps);
+      const notice = projectDirsNotice(projectDirs);
+      if (notice) log(notice);
+    }
+    return projectDirs;
+  }
+
+  function toolsFor(): ToolDefinition[] {
+    return readProjects().state === "enabled" ? [...TOOLS, ...LOCAL_TOOLS] : TOOLS;
+  }
 
   const send = (message: JsonObject): void => write(`${JSON.stringify(message)}\n`);
   const reply = (era: Era, id: RequestId, result: JsonObject): void =>
@@ -114,7 +137,8 @@ export function createServer(options: ServerOptions): McpServer {
   }
 
   async function callTool(era: Era, id: RequestId, params: JsonObject): Promise<void> {
-    const tool = TOOLS.find((candidate) => candidate.name === params.name);
+    const isLocal = typeof params.name === "string" && LOCAL_TOOL_NAMES.has(params.name);
+    const tool = (isLocal ? toolsFor() : TOOLS).find((candidate) => candidate.name === params.name);
     if (!tool) {
       fail(id, INVALID_PARAMS, "Unknown tool.", { name: typeof params.name === "string" ? untrustedText(params.name, 64) : null });
       return;
@@ -124,7 +148,7 @@ export function createServer(options: ServerOptions): McpServer {
       toolError(configError ? configError.message : "aether mcp is not configured.");
       return;
     }
-    const errors = validateArguments(tool.inputSchema, params.arguments);
+    const errors = validateArguments(tool.inputSchema, params.arguments, isLocal ? LOCAL_COLON_ARGUMENTS : undefined);
     if (errors.length > 0) {
       toolError(`Invalid arguments: ${errors.join("; ")}.`);
       return;
@@ -132,7 +156,9 @@ export function createServer(options: ServerOptions): McpServer {
     const controller = new AbortController();
     inFlight.set(id, controller);
     try {
-      const structured = await tool.run(openInvocation(controller.signal), (params.arguments as JsonObject | undefined) ?? {}, now);
+      const projects = isLocal ? readProjects() : null;
+      const access = projects?.state === "enabled" ? { dirs: projects.dirs, entries: projects.entries } : undefined;
+      const structured = await tool.run(openInvocation(controller.signal), (params.arguments as JsonObject | undefined) ?? {}, now, access);
       if (controller.signal.aborted) return;
       reply(era, id, { content: [{ type: "text", text: JSON.stringify(structured) }], structuredContent: structured, isError: false });
     } catch (error) {
@@ -213,7 +239,7 @@ export function createServer(options: ServerOptions): McpServer {
     legacyInitialized = true;
     reply("legacy", id, {
       protocolVersion: LEGACY_PROTOCOL_VERSION,
-      capabilities: { tools: {} },
+      capabilities: CAPABILITIES,
       serverInfo,
       instructions: INSTRUCTIONS,
     });
@@ -224,15 +250,60 @@ export function createServer(options: ServerOptions): McpServer {
       fail(id, INVALID_PARAMS, "Invalid cursor.");
       return;
     }
-    const tools = TOOLS.map(publicTool);
-    reply(era, id, era === "modern" ? { tools, ttlMs: LIST_TTL_MS, cacheScope: "public" } : { tools });
+    const tools = toolsFor().map(publicTool);
+    reply(era, id, era === "modern" ? { tools, ttlMs: LIST_TTL_MS, cacheScope: "private" } : { tools });
+  }
+
+  function listStatic(era: Era, id: RequestId, params: JsonObject, key: string, items: unknown[]): void {
+    if (params.cursor !== undefined) {
+      fail(id, INVALID_PARAMS, "Invalid cursor.");
+      return;
+    }
+    reply(era, id, era === "modern" ? { [key]: items, ttlMs: LIST_TTL_MS, cacheScope: "public" } : { [key]: items });
+  }
+
+  function getPromptResult(era: Era, id: RequestId, params: JsonObject): void {
+    let prompt: ReturnType<typeof getPrompt>;
+    try {
+      prompt = getPrompt(params.name, params.arguments);
+    } catch (error) {
+      if (!(error instanceof PromptArgumentError)) throw error;
+      fail(id, INVALID_PARAMS, `Invalid prompt arguments: ${error.message}.`);
+      return;
+    }
+    if (!prompt) {
+      fail(id, INVALID_PARAMS, "Unknown prompt.", { name: typeof params.name === "string" ? untrustedText(params.name, 64) : null });
+      return;
+    }
+    reply(era, id, { description: prompt.description, messages: prompt.messages });
+  }
+
+  function readResourceResult(era: Era, id: RequestId, params: JsonObject): void {
+    const contents = typeof params.uri === "string" ? readResource(params.uri) : null;
+    if (!contents) {
+      fail(id, era === "modern" ? INVALID_PARAMS : LEGACY_RESOURCE_NOT_FOUND, "Resource not found.", {
+        uri: typeof params.uri === "string" ? untrustedText(params.uri, 64) : null,
+      });
+      return;
+    }
+    reply(era, id, era === "modern" ? { contents: [contents], ttlMs: LIST_TTL_MS, cacheScope: "public" } : { contents: [contents] });
+  }
+
+  function handleShared(era: Era, id: RequestId, method: string, params: JsonObject): boolean {
+    if (method === "prompts/list") listStatic(era, id, params, "prompts", listPrompts());
+    else if (method === "prompts/get") getPromptResult(era, id, params);
+    else if (method === "resources/list") listStatic(era, id, params, "resources", listResources());
+    else if (method === "resources/templates/list") listStatic(era, id, params, "resourceTemplates", []);
+    else if (method === "resources/read") readResourceResult(era, id, params);
+    else return false;
+    return true;
   }
 
   async function handleModernRequest(id: RequestId, method: string, params: JsonObject): Promise<void> {
     if (method === "server/discover") {
       reply("modern", id, {
         supportedVersions: [PROTOCOL_VERSION],
-        capabilities: { tools: {} },
+        capabilities: CAPABILITIES,
         instructions: INSTRUCTIONS,
         ttlMs: LIST_TTL_MS,
         cacheScope: "public",
@@ -247,6 +318,7 @@ export function createServer(options: ServerOptions): McpServer {
       await callTool("modern", id, params);
       return;
     }
+    if (handleShared("modern", id, method, params)) return;
     fail(id, METHOD_NOT_FOUND, "Method not found.");
   }
 
@@ -268,6 +340,7 @@ export function createServer(options: ServerOptions): McpServer {
       await callTool("legacy", id, requestParams);
       return;
     }
+    if (handleShared("legacy", id, method, requestParams)) return;
     fail(id, METHOD_NOT_FOUND, "Method not found.");
   }
 

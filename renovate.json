@@ -18,6 +18,16 @@
       ],
       "depNameTemplate": "modelcontextprotocol/registry",
       "datasourceTemplate": "github-releases"
+    },
+    {
+      "customType": "regex",
+      "managerFilePatterns": [
+        "/^scripts/upstream-pins\\.json$/"
+      ],
+      "matchStrings": [
+        "\"repository\": \"(?<depName>[^\"]+)\",\\s*\"tag\": \"(?<currentValue>v\\d+\\.\\d+\\.\\d+)\",\\s*\"commit\": \"(?<currentDigest>[0-9a-f]{40})\""
+      ],
+      "datasourceTemplate": "github-tags"
     }
   ],
   "packageRules": [
@@ -57,6 +67,24 @@
         "digest"
       ],
       "groupName": "weekly updates"
+    },
+    {
+      "matchFileNames": [
+        "scripts/upstream-pins.json"
+      ],
+      "semanticCommitType": "chore",
+      "groupName": "upstream pins",
+      "dependencyDashboardApproval": true
+    },
+    {
+      "matchManagers": [
+        "npm"
+      ],
+      "matchPackageNames": [
+        "@aetherpush/cli"
+      ],
+      "semanticCommitType": "chore",
+      "groupName": "aether cli pin"
     }
   ],
   "timezone": "America/Mexico_City",

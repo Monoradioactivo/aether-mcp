@@ -78,5 +78,12 @@ jobs:
       - name: MCP eval harness tests
         run: node --test scripts/mcp-tool-selection-eval.test.mjs
 
+      - name: Upstream sync tests
+        run: node --test scripts/sync-upstream.test.mjs
+
+      - name: Upstream copies match their pins
+        if: matrix.node == 22
+        run: node scripts/sync-upstream.mjs --check
+
       - name: Test
         run: npm test
