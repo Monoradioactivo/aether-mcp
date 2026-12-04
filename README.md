@@ -214,7 +214,7 @@ npm test
 AETHER_MCP_API_KEY=… AETHER_MCP_API_URL=http://127.0.0.1:3000 node scripts/mcp-tool-selection-eval.mjs results.json
 ```
 
-`src/upstream.generated.ts` holds the CI templates and the upstream versions; never edit it by hand. `scripts/upstream-pins.json` pins the deploy action, the SDK and the Expo plugin by tag and commit, and the exact `@aetherpush/cli` devDependency pins the CLI. After changing a pin, run `npm run build` and `node scripts/sync-upstream.mjs --write`, which resolves each tag, fetches the files at that commit and regenerates the module. CI runs `--check`, which fails when a tag moved or the module differs from its sources. A pin bump that only refreshes copies is a `chore` commit; one that fixes what users run is a `fix`.
+`src/upstream.generated.ts` holds the CI templates and the upstream versions; never edit it by hand. `scripts/upstream-pins.json` pins the deploy action, the SDK and the Expo plugin by tag and commit, and the exact `@aetherpush/cli` devDependency pins the CLI. After changing a pin, run `npm run build` and `node scripts/sync-upstream.mjs --write`, which resolves each tag, fetches the files at that commit and regenerates the module. CI runs `--check`, which fails when a tag moved or the module differs from its sources. The Renovate `aether cli pin` pull request skips the repo-wide three-day age gate and, when it turns red on this check, `renovate-dispatch` runs the same `--write` step and commits only `scripts/upstream-pins.json` and `src/upstream.generated.ts`. A pin bump that only refreshes copies is a `chore` commit; one that fixes what users run is a `fix`.
 
 Repository settings and the release process are in [docs/MAINTENANCE.md](docs/MAINTENANCE.md).
 

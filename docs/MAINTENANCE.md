@@ -61,6 +61,8 @@ Both environments, `provenance` and `npm-publish`, deploy from `main` only. `npm
 
 GitHub Apps installed on the repository: the release bot, `aether-provenance`, `aether-release-vouch`, `aether-renovate-dispatch` and Renovate. The workflows in `aether-workflow` mint tokens that name every product repository at once, so removing one of these Apps from this repository breaks those mints for all of them.
 
+The `aether cli pin` Renovate rule in `renovate.json` is the one exception to the repository-wide `minimumReleaseAge`: it sets `minimumReleaseAge: "0 days"` for `@aetherpush/cli`, so a fresh CLI release can open the pin pull request at once. If that pull request fails `node scripts/sync-upstream.mjs --check`, `renovate-dispatch` runs `npm ci`, `npm run build` and `node scripts/sync-upstream.mjs --write` on the Renovate head and commits only `scripts/upstream-pins.json` and `src/upstream.generated.ts` with the dispatch App token.
+
 ## npm trusted publisher
 
 Configured at **npmjs.com → @aetherpush/mcp → Settings → Trusted Publisher**:
