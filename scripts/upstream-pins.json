@@ -1,7 +1,7 @@
 {
   "cli": {
     "repository": "Monoradioactivo/aether-cli",
-    "commit": "0fb858fd9ce6b42f565799b65f6bc8bb5c1f47b9"
+    "commit": "1117759544b65ecf73e5e768e852c2fb40f76e59"
   },
   "action": {
     "repository": "Monoradioactivo/aetherpush-deploy-action",
