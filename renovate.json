@@ -83,6 +83,7 @@
       "matchPackageNames": [
         "@aetherpush/cli"
       ],
+      "minimumReleaseAge": "0 days",
       "semanticCommitType": "chore",
       "groupName": "aether cli pin"
     }
