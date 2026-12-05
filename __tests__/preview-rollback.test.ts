@@ -15,6 +15,15 @@ describe("preview_rollback rules", () => {
     });
   });
 
+  test("names the deploy scope of the credential the server was reached with", () => {
+    const history = [pkg("v1"), pkg("v2")];
+    const scopeLine = (credential?: "api_key" | "oauth") => (previewRollback(history, undefined, credential).notChecked as string[])[0];
+    expect(scopeLine()).toBe("the deploy scope of your API key");
+    expect(scopeLine("api_key")).toBe("the deploy scope of your API key");
+    expect(scopeLine("oauth")).toBe("the deploy scope of this connection");
+    expect(JSON.stringify(previewRollback([], undefined, "oauth"))).not.toMatch(/api key/i);
+  });
+
   test("describes the release it would create and warns", () => {
     const plain = previewRollback([pkg("v1", { isMandatory: true, rollout: 25 }), pkg("v2")], undefined);
     expect(plain.outcome).toBe("would_roll_back");

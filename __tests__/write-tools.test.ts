@@ -452,7 +452,7 @@ describe("rollback_release", () => {
     ["pending", "pending", false],
     ["rejected", "rejected", false],
     ["expired", "expired", false],
-    ["spent", "approval_used", false],
+    ["spent", "already_made", false],
     ["cancelled_by_key", "unknown_status", false],
   ])("a %s request is reported as %s and nothing is written", async (status, outcome, written) => {
     const { h, trail } = setup({ approval: { id: APPROVAL_ID, status } });
@@ -819,6 +819,233 @@ describe("the library host", () => {
       "POST /apps/Shop/deployments/Production/approvals",
     ]);
     expect(requests.every((request) => request.clientName === undefined)).toBe(true);
+  });
+});
+
+describe("a spent approval this process has no record of", () => {
+  const DEPLOYMENT_PATH = "/v1/apps/Shop/deployments/Production";
+  const SOURCE_PATH = "/v1/apps/Shop/deployments/Staging";
+  const STATUS_PATH = `/v1/apps/Shop/deployments/Production/approvals/${APPROVAL_ID}/status`;
+  const UPDATE = { app: "Shop", deployment: "Production", targetRelease: "v3", expectedCurrentRelease: "v3", isMandatory: true, rollout: 50 };
+  const PROMOTE = { app: "Shop", deployment: "Staging", destination: "Production", expectedCurrentRelease: "v3", rollout: 50 };
+  const live = (release: Record<string, unknown> | null): Route => () =>
+    jsonResponse(200, { deployment: { name: "Production", key: "dk_live_secret", package: release } });
+  const promoted = (extra: Record<string, unknown> = {}) =>
+    pkg("v7", { releaseMethod: "Promote", originalDeployment: "Staging", originalLabel: "v2", rollout: 50, ...extra });
+
+  function oauthHost(answer: (request: ApiRequest) => ApiResponse, readAccess: () => Promise<unknown> = async () => ({ scopes: ["deploy"], expires_at: null, approval_required: true })) {
+    const requests: string[] = [];
+    const host = createHostDispatcher({
+      transport: async (request) => {
+        requests.push(`${request.method} ${request.path}`);
+        return answer(request);
+      },
+      catalog: [...TOOLS, ...WRITE_TOOLS],
+      readAccess,
+    });
+    const call = async (name: string, args: Record<string, unknown>) =>
+      (await host.handle(
+        { jsonrpc: "2.0", id: 1, method: "tools/call", params: { _meta: META, name, arguments: args } },
+        { signal: new AbortController().signal }
+      ))!.result as any;
+    return { requests, call };
+  }
+
+  test("a rollback whose status names these labels answers already_made from the status alone and writes nothing", async () => {
+    const { h, trail } = setup({ approval: { id: APPROVAL_ID, status: "spent" } });
+    const response = await h.call("rollback_release", { ...ROLLBACK, approvalId: APPROVAL_ID });
+    expect(response.result.structuredContent).toMatchObject({ outcome: "already_made", written: false, approval: { id: APPROVAL_ID, status: "spent" } });
+    expect(response.result.structuredContent.nextStep).toBe(
+      "This approval was already used at 2026-12-02T20:05:00.000Z for exactly this change, so the change was made. This call changed nothing. Do not call again with this approvalId; read the deployment to see its state now."
+    );
+    expect(trail()).toEqual(["GET /v1/api-keys/current", `GET ${STATUS_PATH}`]);
+  });
+
+  test("a rollback status that leaves the labels out cannot confirm the change and stays approval_used", async () => {
+    const { h } = setup({}, {
+      [STATUS_PATH]: () =>
+        jsonResponse(200, {
+          approval: { id: APPROVAL_ID, status: "spent", spent_at: "2026-12-02T20:05:00.000Z" },
+          approvalUrl: null,
+          matchCode: null,
+        }),
+    });
+    const response = await h.call("rollback_release", { ...ROLLBACK, approvalId: APPROVAL_ID });
+    expect(response.result.structuredContent).toMatchObject({ outcome: "approval_used", written: false });
+  });
+
+  test("a patch is confirmed only when its target is live and holds every requested field", async () => {
+    const approval = { id: APPROVAL_ID, status: "spent", operation: "patch", target: "v3" };
+    const cases: Array<[string, Record<string, unknown> | null, string]> = [
+      ["live and changed", pkg("v3", { isMandatory: true, rollout: 50 }), "already_made"],
+      ["rollout never set reads 100", pkg("v3", { isMandatory: true, rollout: null }), "approval_used"],
+      ["one field differs", pkg("v3", { isMandatory: false, rollout: 50 }), "approval_used"],
+      ["another release is live", pkg("v4", { isMandatory: true, rollout: 50 }), "approval_used"],
+      ["no live release", null, "approval_used"],
+    ];
+    for (const [name, release, outcome] of cases) {
+      const { h, trail } = setup({ approval }, { [DEPLOYMENT_PATH]: live(release) });
+      const response = await h.call("update_release", { ...UPDATE, approvalId: APPROVAL_ID });
+      expect([name, response.result.structuredContent.outcome, response.result.structuredContent.written]).toEqual([name, outcome, false]);
+      expect(trail()).toEqual(["GET /v1/api-keys/current", `GET ${STATUS_PATH}`, `GET ${DEPLOYMENT_PATH}`]);
+    }
+  });
+
+  test("a patch is not confirmed when the arguments expect another live release or the rollout is not a number", async () => {
+    const approval = { id: APPROVAL_ID, status: "spent", operation: "patch", target: "v3" };
+    const cases: Array<[string, Record<string, unknown>, Record<string, unknown>]> = [
+      ["expected release is not the live one", pkg("v3", { isMandatory: true, rollout: 50 }), { expectedCurrentRelease: "v2" }],
+      ["rollout read as text", pkg("v3", { isMandatory: true, rollout: "100" }), { rollout: 100 }],
+    ];
+    for (const [name, release, extra] of cases) {
+      const { h } = setup({ approval }, { [DEPLOYMENT_PATH]: live(release) });
+      const response = await h.call("update_release", { ...UPDATE, ...extra, approvalId: APPROVAL_ID });
+      expect([name, response.result.structuredContent.outcome]).toEqual([name, "approval_used"]);
+    }
+  });
+
+  test("a patch of the description is confirmed against the text as written", async () => {
+    const approval = { id: APPROVAL_ID, status: "spent", operation: "patch", target: "v3" };
+    const description = "Fixes: checkout\nSee https://example.com/notes";
+    const { h } = setup({ approval }, { [DEPLOYMENT_PATH]: live(pkg("v3", { description })) });
+    const response = await h.call("update_release", { ...UPDATE, isMandatory: undefined, rollout: undefined, description, approvalId: APPROVAL_ID });
+    expect(response.result.structuredContent).toMatchObject({ outcome: "already_made", written: false });
+    expect(response.result.structuredContent.nextStep).toMatch(
+      /^This approval was already used at 2026-12-02T20:05:00\.000Z for this release, and the deployment already has everything these arguments ask for\. This call changed nothing\./
+    );
+  });
+
+  test("a promote is confirmed only when the destination's live release is the promote these arguments would make", async () => {
+    const source = (extra: Record<string, unknown> = {}) => pkg("v2", extra);
+    const cases: Array<[string, string | null, Record<string, unknown> | null, Record<string, unknown>, Record<string, unknown>, string]> = [
+      ["promoted as asked", "v2", promoted(), source(), {}, "already_made"],
+      ["another source", "v2", promoted({ originalDeployment: "Beta" }), source(), {}, "approval_used"],
+      ["another label", "v2", promoted({ originalLabel: "v1" }), source(), {}, "approval_used"],
+      ["not a promote", "v2", promoted({ releaseMethod: "Rollback" }), source(), {}, "approval_used"],
+      ["another rollout", "v2", promoted({ rollout: 100 }), source(), {}, "approval_used"],
+      ["status without a label", null, promoted(), source(), {}, "approval_used"],
+      ["arguments omit rollout, live at 50", "v2", promoted(), source(), { rollout: undefined }, "approval_used"],
+      ["arguments omit rollout, live at full", "v2", promoted({ rollout: null }), source(), { rollout: undefined }, "already_made"],
+      ["source has moved on since", "v2", promoted(), pkg("v4"), {}, "approval_used"],
+      ["inherited flag differs from the source", "v2", promoted(), source({ isMandatory: true }), {}, "approval_used"],
+      ["source at that label holds other content", "v2", promoted(), source({ packageHash: "recreated" }), {}, "approval_used"],
+      ["expected release is the promoted one", "v2", promoted(), source(), { expectedCurrentRelease: "v7" }, "approval_used"],
+      ["every override named with the target needs no source", "v2", promoted(), pkg("v4"), { targetRelease: "v2", isMandatory: false, isDisabled: false }, "already_made"],
+    ];
+    for (const [name, target, release, sourceRelease, extra, outcome] of cases) {
+      const { h } = setup(
+        { approval: { id: APPROVAL_ID, status: "spent", operation: "promote", target } },
+        { [DEPLOYMENT_PATH]: live(release), [SOURCE_PATH]: live(sourceRelease) }
+      );
+      const response = await h.call("promote_release", { ...PROMOTE, ...extra, approvalId: APPROVAL_ID });
+      expect([name, response.result.structuredContent.outcome, response.result.structuredContent.written]).toEqual([name, outcome, false]);
+    }
+  });
+
+  test("on the host, a promote confirmation reads the status, the destination and the source: three calls", async () => {
+    const { requests, call } = oauthHost((request) => {
+      if (request.path.endsWith("/status")) return { status: 200, body: approvalBody({ id: APPROVAL_ID, status: "spent", operation: "promote", target: "v2" }) };
+      if (request.path === "/apps/Shop/deployments/Production") return { status: 200, body: { deployment: { package: promoted() } } };
+      if (request.path === "/apps/Shop/deployments/Staging") return { status: 200, body: { deployment: { package: pkg("v2") } } };
+      return { status: 500, body: {} };
+    });
+    const result = await call("promote_release", { ...PROMOTE, approvalId: APPROVAL_ID });
+    expect(result.structuredContent).toMatchObject({ outcome: "already_made", written: false });
+    expect(requests).toEqual([
+      `GET /apps/Shop/deployments/Production/approvals/${APPROVAL_ID}/status`,
+      "GET /apps/Shop/deployments/Production",
+      "GET /apps/Shop/deployments/Staging",
+    ]);
+  });
+
+  test("a live release that leaves a flag out never confirms a flag the arguments name", async () => {
+    const approval = { id: APPROVAL_ID, status: "spent", operation: "patch", target: "v3" };
+    const { isDisabled: _isDisabled, ...withoutFlag } = pkg("v3");
+    const { h } = setup({ approval }, { [DEPLOYMENT_PATH]: live(withoutFlag) });
+    const response = await h.call("update_release", { app: "Shop", deployment: "Production", targetRelease: "v3", expectedCurrentRelease: "v3", isDisabled: false, approvalId: APPROVAL_ID });
+    expect(response.result.structuredContent).toMatchObject({ outcome: "approval_used", written: false });
+  });
+
+  test("a deployment read that fails leaves the honest approval_used answer instead of an error", async () => {
+    const { h } = setup(
+      { approval: { id: APPROVAL_ID, status: "spent", operation: "patch", target: "v3" } },
+      { [DEPLOYMENT_PATH]: () => jsonResponse(500, { code: "internal_error", error: "SERVER TEXT" }) }
+    );
+    const response = await h.call("update_release", { ...UPDATE, approvalId: APPROVAL_ID });
+    expect(response.result.isError).toBe(false);
+    expect(response.result.structuredContent).toMatchObject({ outcome: "approval_used", written: false });
+    expectNoSecrets(response);
+  });
+
+  test("the elicitation retry of a spent rollback confirms it within its two calls of room", async () => {
+    const { h, trail } = setup({ approval: { id: APPROVAL_ID, status: "spent" } });
+    const retry = await callWith(h, "rollback_release", ROLLBACK, { inputResponses: { approve: { action: "accept" } }, requestState: APPROVAL_ID }, URL_ELICITATION_META);
+    expect(retry.result.structuredContent).toMatchObject({ outcome: "already_made", written: false });
+    expect(trail()).toEqual(["GET /v1/api-keys/current", `GET ${STATUS_PATH}`]);
+  });
+
+  test("on the host, a repeated second call after the write answers already_made with no write and inside three calls", async () => {
+    const { requests, call } = oauthHost((request) => {
+      if (request.path.endsWith("/status")) return { status: 200, body: approvalBody({ id: APPROVAL_ID, status: "spent", operation: "patch", target: "v3" }) };
+      if (request.path === "/apps/Shop/deployments/Production") return { status: 200, body: { deployment: { package: pkg("v3", { isMandatory: true, rollout: 50 }) } } };
+      return { status: 500, body: {} };
+    });
+    const result = await call("update_release", { ...UPDATE, approvalId: APPROVAL_ID });
+    expect(result.structuredContent).toMatchObject({ outcome: "already_made", written: false });
+    expect(requests).toEqual([`GET /apps/Shop/deployments/Production/approvals/${APPROVAL_ID}/status`, "GET /apps/Shop/deployments/Production"]);
+  });
+
+  test("on the host, every approval answer names the account that connected the client and never an API key", async () => {
+    let status = "pending";
+    const { call } = oauthHost((request) => {
+      if (request.path === "/apps/Shop/deployments/Production") return { status: 200, body: { deployment: { package: pkg("v3") } } };
+      if (request.path.endsWith("/dry-run")) return { status: 200, body: wouldBe("v4") };
+      if (request.path.endsWith("/status")) return { status: 200, body: approvalBody({ id: APPROVAL_ID, status }) };
+      return { status: 201, body: approvalBody({ id: APPROVAL_ID, status: "pending" }) };
+    });
+    const first = await call("rollback_release", ROLLBACK);
+    const pending = await call("rollback_release", { ...ROLLBACK, approvalId: APPROVAL_ID });
+    status = "spent";
+    const repeated = await call("rollback_release", { ...ROLLBACK, approvalId: APPROVAL_ID });
+    expect([first.structuredContent.outcome, pending.structuredContent.outcome, repeated.structuredContent.outcome]).toEqual([
+      "approval_requested",
+      "pending",
+      "already_made",
+    ]);
+    for (const result of [first, pending]) {
+      expect(result.structuredContent.nextStep).toContain(
+        "open Approvals in the Aether dashboard, signed in as the account that connected this client, and pick the request with the code 7K2M-9QXD"
+      );
+    }
+    for (const result of [first, pending, repeated]) {
+      expect(JSON.stringify(result)).not.toMatch(/api key/i);
+    }
+  });
+
+  test("on the host, a foreign approval and the approval limits name this connection", async () => {
+    const cases: Array<[number, string, string]> = [
+      [404, "pending_approval_not_found", "The approval request was not found, or this connection did not create it."],
+      [429, "too_many_approval_requests", "This connection asked for approvals too often; it can ask again in 600 seconds."],
+      [429, "too_many_pending_approvals", "This connection already has five requests waiting for a person."],
+      [429, "pending_approvals_paused", "A person rejected three requests from this connection within an hour"],
+    ];
+    for (const [status, code, text] of cases) {
+      const { call } = oauthHost((request) =>
+        request.path.endsWith("/status") ? { status, body: { code }, retryAfterSeconds: 600 } : { status: 500, body: {} }
+      );
+      const result = await call("rollback_release", { ...ROLLBACK, approvalId: APPROVAL_ID });
+      expect([code, result.isError, result.content[0].text.includes(text), /api key/i.test(result.content[0].text)]).toEqual([code, true, true, false]);
+    }
+  });
+
+  test("on the host, a connection the server cannot describe is refused in its own words", async () => {
+    const { call, requests } = oauthHost(() => ({ status: 500, body: {} }), async () => null);
+    const result = await call("rollback_release", ROLLBACK);
+    expect(result.isError).toBe(true);
+    expect(result.content[0].text).toBe(
+      "This Aether server does not describe this connection, so this tool cannot confirm that its changes require approval, and it changes nothing. Make the change in the dashboard."
+    );
+    expect(requests).toEqual([]);
   });
 });
 

@@ -1,4 +1,4 @@
-import { ApiError, BudgetError, HttpMethod, JsonObject } from "./api-client";
+import { ApiError, BudgetError, Credential, HttpMethod, JsonObject } from "./api-client";
 import { meetsWriteRequirements } from "./key-access";
 import { untrustedText } from "./text";
 import {
@@ -43,6 +43,8 @@ const ELICITATION_KEY = "approve";
 
 type Operation = "rollback" | "promote" | "patch";
 
+type SpentChange = "made_here" | "confirmed" | "unconfirmed";
+
 interface WriteRequest {
   method: HttpMethod;
   path: string;
@@ -64,6 +66,8 @@ interface WriteSpec {
   approvalRequest(args: ToolArguments): JsonObject;
   write(args: ToolArguments, approvalId: string): WriteRequest;
   summary(args: ToolArguments): string;
+  spentConfirmedBy: "approval" | "deployment";
+  changeMade(api: ToolApi, args: ToolArguments, approval: ApprovalView): Promise<boolean>;
 }
 
 interface ApprovalView {
@@ -84,6 +88,8 @@ const CONNECTION_REFUSAL =
   "This tool changes releases, so it needs a connection with the deploy scope. Nothing was changed. Connect again and grant deploy, or make the change in the dashboard.";
 const ACCESS_UNAVAILABLE =
   "This Aether server does not describe API keys, so this tool cannot confirm that the key requires approval, and it changes nothing. Make the change in the dashboard.";
+const CONNECTION_ACCESS_UNAVAILABLE =
+  "This Aether server does not describe this connection, so this tool cannot confirm that its changes require approval, and it changes nothing. Make the change in the dashboard.";
 const DRY_RUN_MISSING =
   "The Aether API answered 404 to the dry run: the app, the deployment or the release does not exist, or the server is older than these tools need. Nothing was changed.";
 const RETRY_STATE_REFUSED = "This retry carries a request state this server did not issue. Nothing was changed.";
@@ -230,8 +236,9 @@ function approvalOutput(approval: ApprovalView): JsonObject {
   };
 }
 
-function matchInstruction(approval: ApprovalView): string {
-  const where = "open Approvals in the Aether dashboard, signed in as the account that created this API key,";
+function matchInstruction(approval: ApprovalView, credential: Credential): string {
+  const account = credential === "oauth" ? "the account that connected this client" : "the account that created this API key";
+  const where = `open Approvals in the Aether dashboard, signed in as ${account},`;
   return approval.matchCode
     ? `${where} and pick the request with the code ${approval.matchCode}`
     : `${where} and pick the request with this app, deployment and change`;
@@ -263,11 +270,27 @@ function approvalCovers(
 async function requireWriteAccess(api: ToolApi): Promise<void> {
   const access = await api.readAccess();
   if (access === null) {
-    throw new ToolInputError(ACCESS_UNAVAILABLE);
+    throw new ToolInputError(api.credential === "oauth" ? CONNECTION_ACCESS_UNAVAILABLE : ACCESS_UNAVAILABLE);
   }
   if (meetsWriteRequirements(access) !== true) {
     throw new ToolInputError(api.credential === "oauth" ? CONNECTION_REFUSAL : KEY_REFUSAL);
   }
+}
+
+async function liveRelease(api: ToolApi, app: string, deployment: string): Promise<JsonObject | null> {
+  const body = await api.get(deploymentPath(app, deployment));
+  const found = isObject(body.deployment) ? body.deployment : {};
+  return isObject(found.package) ? found.package : null;
+}
+
+function releaseHolds(release: JsonObject, args: ToolArguments, names: string[]): boolean {
+  const value: Record<string, unknown> = {
+    rollout: release.rollout === undefined || release.rollout === null ? 100 : release.rollout,
+    isMandatory: typeof release.isMandatory === "boolean" ? release.isMandatory : undefined,
+    isDisabled: typeof release.isDisabled === "boolean" ? release.isDisabled : undefined,
+    description: release.description,
+  };
+  return names.every((name) => args[name] === undefined || value[name] === args[name]);
 }
 
 function approvalsPath(spec: WriteSpec, args: ToolArguments): string {
@@ -354,7 +377,13 @@ function createWriteTool(spec: WriteSpec): ToolDefinition {
     };
   }
 
-  function requestedAnswer(args: ToolArguments, approval: ApprovalView, extra: JsonObject, action?: string): JsonObject {
+  function requestedAnswer(
+    args: ToolArguments,
+    approval: ApprovalView,
+    credential: Credential,
+    extra: JsonObject,
+    action?: string
+  ): JsonObject {
     const resendWith = { ...withoutApproval(args), approvalId: approval.id };
     if (approval.status === "approved") {
       return answer(args, {
@@ -369,7 +398,7 @@ function createWriteTool(spec: WriteSpec): ToolDefinition {
     const opened =
       action === "accept"
         ? `The person opened the approval page. When they say they approved it, call this tool again with exactly the arguments in resendWith.`
-        : `Tell the user a person must approve this change: ${matchInstruction(approval)}. When they say they approved it, call this tool again with exactly the arguments in resendWith.`;
+        : `Tell the user a person must approve this change: ${matchInstruction(approval, credential)}. When they say they approved it, call this tool again with exactly the arguments in resendWith.`;
     return answer(args, {
       ...extra,
       outcome: "approval_requested",
@@ -381,15 +410,27 @@ function createWriteTool(spec: WriteSpec): ToolDefinition {
     });
   }
 
-  function terminalAnswer(args: ToolArguments, approval: ApprovalView, sameChange = false): JsonObject {
+  function terminalAnswer(args: ToolArguments, approval: ApprovalView, credential: Credential, spent: SpentChange): JsonObject {
     const view = approvalOutput(approval);
     const at = approval.spentAt ? ` at ${approval.spentAt}` : "";
-    if (approval.status === "spent" && sameChange) {
+    if (approval.status === "spent" && spent === "made_here") {
       return answer(args, {
         outcome: "already_written",
         written: true,
         approval: view,
         nextStep: `This approval was already used for exactly this change, which was made${at}. Do not call again with it; read the deployment to see its state now.`,
+      });
+    }
+    if (approval.status === "spent" && spent === "confirmed") {
+      const made =
+        spec.spentConfirmedBy === "approval"
+          ? `This approval was already used${at} for exactly this change, so the change was made.`
+          : `This approval was already used${at} for this release, and the deployment already has everything these arguments ask for.`;
+      return answer(args, {
+        outcome: "already_made",
+        written: false,
+        approval: view,
+        nextStep: `${made} This call changed nothing. Do not call again with this approvalId; read the deployment to see its state now.`,
       });
     }
     if (approval.status === "spent") {
@@ -405,7 +446,8 @@ function createWriteTool(spec: WriteSpec): ToolDefinition {
         outcome: "pending",
         approval: view,
         nextStep: `Nobody has decided yet, so nothing was changed. Wait for the user to say the request was approved (${matchInstruction(
-          approval
+          approval,
+          credential
         )}), then call again with the same arguments. Do not poll.`,
       });
     }
@@ -436,6 +478,26 @@ function createWriteTool(spec: WriteSpec): ToolDefinition {
     return `${spec.operation}|${canonical(args)}`;
   }
 
+  async function spentChange(
+    api: ToolApi,
+    args: ToolArguments,
+    approval: ApprovalView,
+    issuedKey: ReadonlySet<string> | undefined,
+    key: string
+  ): Promise<SpentChange> {
+    if (approval.status !== "spent") {
+      return "unconfirmed";
+    }
+    if (issuedKey !== undefined) {
+      return issuedKey.has(key) ? "made_here" : "unconfirmed";
+    }
+    try {
+      return (await spec.changeMade(api, args, approval)) ? "confirmed" : "unconfirmed";
+    } catch {
+      return "unconfirmed";
+    }
+  }
+
   async function runDryRun(api: ToolApi, args: ToolArguments): Promise<JsonObject | null> {
     const dryRun = spec.dryRun(args);
     const body = (await api.send(dryRun.method, dryRun.path, dryRun.body)).body;
@@ -446,9 +508,7 @@ function createWriteTool(spec: WriteSpec): ToolDefinition {
     if (!spec.currentReleaseDeployment) {
       return null;
     }
-    const body = await api.get(deploymentPath(stringArgument(args, "app"), spec.currentReleaseDeployment(args)));
-    const deployment = isObject(body.deployment) ? body.deployment : {};
-    const pkg = isObject(deployment.package) ? deployment.package : null;
+    const pkg = await liveRelease(api, stringArgument(args, "app"), spec.currentReleaseDeployment(args));
     if (!pkg) {
       return NO_RELEASE;
     }
@@ -479,7 +539,7 @@ function createWriteTool(spec: WriteSpec): ToolDefinition {
     if (remembered) {
       const approval = await readStatus(api, spec, args, remembered.approvalId);
       if (approval.status === "pending" || approval.status === "approved") {
-        return requestedAnswer(args, approval, { currentRelease: current });
+        return requestedAnswer(args, approval, api.credential, { currentRelease: current });
       }
       api.approvals?.forget(key);
       const again =
@@ -555,7 +615,7 @@ function createWriteTool(spec: WriteSpec): ToolDefinition {
         approval.id
       );
     }
-    return requestedAnswer(args, approval, { currentRelease: current, preview });
+    return requestedAnswer(args, approval, api.credential, { currentRelease: current, preview });
   }
 
   async function retryCall(api: ToolApi, args: ToolArguments, call: CallContext): Promise<JsonObject> {
@@ -579,9 +639,9 @@ function createWriteTool(spec: WriteSpec): ToolDefinition {
       } catch {
         preview = null;
       }
-      return requestedAnswer(args, approval, { preview }, action);
+      return requestedAnswer(args, approval, api.credential, { preview }, action);
     }
-    return terminalAnswer(args, approval, issuedKey?.has(key) === true);
+    return terminalAnswer(args, approval, api.credential, await spentChange(api, args, approval, issuedKey, key));
   }
 
   function mismatchAnswer(args: ToolArguments, approval: ApprovalView): JsonObject {
@@ -603,7 +663,7 @@ function createWriteTool(spec: WriteSpec): ToolDefinition {
     }
     if (approval.status !== "approved") {
       if (approval.status !== "pending") api.approvals?.forget(key);
-      return terminalAnswer(args, approval, issuedKey?.has(key) === true);
+      return terminalAnswer(args, approval, api.credential, await spentChange(api, args, approval, issuedKey, key));
     }
     api.approvals?.forget(key);
     const write = spec.write(args, approvalId);
@@ -633,7 +693,7 @@ function createWriteTool(spec: WriteSpec): ToolDefinition {
         });
       }
       if (after && after.status !== "approved") {
-        return terminalAnswer(args, after, issuedKey?.has(key) === true);
+        return terminalAnswer(args, after, api.credential, "unconfirmed");
       }
       const busy = error instanceof ApiError && (error.status === 429 || (error.status === 503 && error.retryAfterSeconds !== undefined));
       if (busy && (after !== null || (error as ApiError).status === 429)) {
@@ -719,6 +779,7 @@ const rolloutProperty: InputProperty = {
 };
 
 const PROMOTE_OVERRIDES = ["rollout", "isMandatory", "isDisabled"];
+const PROMOTE_INHERITED = ["isMandatory", "isDisabled"];
 const PATCH_FIELDS = ["isDisabled", "rollout", "isMandatory", "description"];
 
 const TWO_CALLS =
@@ -757,6 +818,9 @@ export const WRITE_TOOLS: ToolDefinition[] = [
       body: { targetRelease: args.targetRelease, expectedCurrentLabel: args.expectedCurrentRelease, approvalId },
     }),
     summary: (args) => `Roll back to ${stringArgument(args, "targetRelease")}`,
+    spentConfirmedBy: "approval",
+    changeMade: async (_api, args, approval) =>
+      approval.targetLabel === args.targetRelease && approval.expectedCurrentLabel === args.expectedCurrentRelease,
   }),
   createWriteTool({
     name: "promote_release",
@@ -811,6 +875,37 @@ export const WRITE_TOOLS: ToolDefinition[] = [
     },
     summary: (args) =>
       `Promote ${argumentText(args, "targetRelease") ?? "the current release"} of ${nameText(stringArgument(args, "deployment"))}`,
+    spentConfirmedBy: "deployment",
+    changeMade: async (api, args, approval) => {
+      const promoted = approval.targetLabel;
+      if (typeof promoted !== "string" || (args.targetRelease !== undefined && promoted !== args.targetRelease)) {
+        return false;
+      }
+      const app = stringArgument(args, "app");
+      const release = await liveRelease(api, app, stringArgument(args, "destination"));
+      if (
+        release === null ||
+        release.releaseMethod !== "Promote" ||
+        release.originalDeployment !== args.deployment ||
+        release.originalLabel !== promoted ||
+        release.label === args.expectedCurrentRelease ||
+        !releaseHolds(release, { ...args, rollout: args.rollout ?? 100 }, PROMOTE_OVERRIDES)
+      ) {
+        return false;
+      }
+      const inherited = PROMOTE_INHERITED.filter((name) => args[name] === undefined);
+      if (args.targetRelease !== undefined && inherited.length === 0) {
+        return true;
+      }
+      const source = await liveRelease(api, app, stringArgument(args, "deployment"));
+      return (
+        source !== null &&
+        source.label === promoted &&
+        typeof source.packageHash === "string" &&
+        source.packageHash === release.packageHash &&
+        inherited.every((name) => typeof source[name] === "boolean" && release[name] === source[name])
+      );
+    },
   }),
   createWriteTool({
     name: "update_release",
@@ -859,6 +954,19 @@ export const WRITE_TOOLS: ToolDefinition[] = [
       body: { packageInfo: { label: args.targetRelease, ...releaseFields(args, PATCH_FIELDS) }, approvalId },
     }),
     summary: (args) => `Change ${stringArgument(args, "targetRelease")} (${PATCH_FIELDS.filter((name) => args[name] !== undefined).join(", ")})`,
+    spentConfirmedBy: "deployment",
+    changeMade: async (api, args, approval) => {
+      if (approval.targetLabel !== args.targetRelease) {
+        return false;
+      }
+      const release = await liveRelease(api, stringArgument(args, "app"), stringArgument(args, "deployment"));
+      return (
+        release !== null &&
+        release.label === args.targetRelease &&
+        release.label === args.expectedCurrentRelease &&
+        releaseHolds(release, args, PATCH_FIELDS)
+      );
+    },
   }),
 ];
 
