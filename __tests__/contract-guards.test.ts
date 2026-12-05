@@ -70,7 +70,7 @@ describe("contract guards", () => {
       "preview_rollback",
       "get_access",
     ]);
-    expect(digest).toBe("2ae36bf2908ab6f5975f35cb4322dba6f1b7918ff7c729910da6ae7cca17bb81");
+    expect(digest).toBe("b09d6d6fd2fc5d17fae929c50ecda6d51939218381fa90b9d7d90220f9c104c1");
   });
 
   test("the three write tools keep their published definitions byte for byte", () => {

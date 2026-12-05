@@ -3,6 +3,7 @@ import { CLIENT_LIMITS } from "../src/api-client";
 import { LEGACY_PROTOCOL_VERSION, PROTOCOL_VERSION } from "../src/dispatcher";
 import { createHostDispatcher, HostDispatcherOptions } from "../src/host";
 import { publicTool, ToolDefinition, TOOLS } from "../src/tools";
+import { WRITE_TOOLS } from "../src/write-tools";
 
 const META = {
   "io.modelcontextprotocol/protocolVersion": PROTOCOL_VERSION,
@@ -154,6 +155,31 @@ describe("the host dispatcher", () => {
     const answer = (await dispatcher({ transport }).handle(call("list_apps", {}), { signal: signal() })) as any;
     expect(answer.result.isError).toBe(true);
     expect(answer.result.content[0].text).toBe("This connection lacks the scope this tool needs. (request req_abc)");
+  });
+
+  test("lists no tool title or description that names a key when the host serves the full catalog", async () => {
+    const host = dispatcher({
+      transport: recordingTransport(() => ({ status: 200, body: {} })).transport,
+      catalog: [...TOOLS, ...WRITE_TOOLS],
+    });
+    const list = (await host.handle({ jsonrpc: "2.0", id: 1, method: "tools/list", params: { _meta: META } }, { signal: signal() })) as any;
+    const hits = (list.result.tools as Array<{ name: string; title?: string; description?: string; annotations?: { title?: string }; inputSchema?: { properties?: Record<string, { description?: string }> } }>).flatMap(
+      (tool) => {
+        const fields: Array<[string, string | undefined]> = [
+          ["title", tool.title],
+          ["description", tool.description],
+          ["annotations.title", tool.annotations?.title],
+          ...Object.entries(tool.inputSchema?.properties ?? {}).map(([name, schema]) => [`prop.${name}`, schema.description] as [string, string | undefined]),
+        ];
+        return fields.filter(([, text]) => typeof text === "string" && /\bkeys?\b/i.test(text)).map(([field, text]) => ({ name: tool.name, field, text }));
+      }
+    );
+    expect(hits).toEqual([]);
+    const getAccess = (list.result.tools as Array<{ name: string; description: string }>).find((tool) => tool.name === "get_access");
+    expect(getAccess?.description).toMatch(/scopes/);
+    expect(getAccess?.description).toMatch(/expires/);
+    expect(getAccess?.description).toMatch(/No other tool needs it first/);
+    expect(getAccess?.description).toMatch(/checks the credential itself/);
   });
 
   test("still caps a tool call at three API calls", async () => {

@@ -13,6 +13,7 @@ describe("aether mcp protocol", () => {
     expect(typeof response.result.ttlMs).toBe("number");
     expect(response.result.cacheScope).toBe("public");
     expect(response.result.instructions).toMatch(/^Beta\./);
+    expect(response.result.instructions).toContain("what the API key can do");
     expect(response.result._meta["io.modelcontextprotocol/serverInfo"]).toEqual({ name: "aether", title: "Aether", version: "9.9.9" });
   });
 
