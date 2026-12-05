@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.1](https://github.com/Monoradioactivo/aether-mcp/compare/v0.7.0...v0.7.1) (2026-12-05)
+
+
+### Bug Fixes
+
+* **write-tools:** word approval answers for an OAuth connection and confirm a spent retry ([#35](https://github.com/Monoradioactivo/aether-mcp/issues/35)) ([e9090e7](https://github.com/Monoradioactivo/aether-mcp/commit/e9090e772c2217541826d3180c3b5b8cded1da71))
+
 ## [0.7.0](https://github.com/Monoradioactivo/aether-mcp/compare/v0.6.0...v0.7.0) (2026-12-02)
 
 
