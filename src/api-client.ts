@@ -101,21 +101,23 @@ export function describeStatus(
     return "The Aether API refused the write: no approved request covers exactly this write.";
   }
   if (status === 403) return "Your role on this app does not allow this.";
+  const requester = oauth ? "this connection" : "this API key";
+  const requesterAtStart = oauth ? "This connection" : "This API key";
   if (status === 404 && code === "pending_approval_not_found") {
-    return "The approval request was not found, or this API key did not create it.";
+    return `The approval request was not found, or ${requester} did not create it.`;
   }
   if (status === 404) return "App or deployment not found, or you are not a collaborator on it.";
   if (status === 409 && code === "pending_approval_recently_rejected") {
     return `A person rejected exactly this write less than an hour ago, so it cannot be requested again for ${retryIn} seconds. ${DASHBOARD_FALLBACK}`;
   }
   if (status === 429 && code === "too_many_approval_requests") {
-    return `This API key asked for approvals too often; it can ask again in ${retryIn} seconds. ${DASHBOARD_FALLBACK}`;
+    return `${requesterAtStart} asked for approvals too often; it can ask again in ${retryIn} seconds. ${DASHBOARD_FALLBACK}`;
   }
   if (status === 429 && code === "too_many_pending_approvals") {
-    return `This API key already has five requests waiting for a person. Wait until they are decided or expire, or retry in ${retryIn} seconds. ${DASHBOARD_FALLBACK}`;
+    return `${requesterAtStart} already has five requests waiting for a person. Wait until they are decided or expire, or retry in ${retryIn} seconds. ${DASHBOARD_FALLBACK}`;
   }
   if (status === 429 && code === "pending_approvals_paused") {
-    return `A person rejected three requests from this API key within an hour, so it cannot ask for approvals for ${retryIn} seconds. ${DASHBOARD_FALLBACK}`;
+    return `A person rejected three requests from ${requester} within an hour, so it cannot ask for approvals for ${retryIn} seconds. ${DASHBOARD_FALLBACK}`;
   }
   if (status === 429) return `The Aether API rate limit was reached; retry in ${retryIn} seconds.`;
   if (status === 503 && retryAfterSeconds !== undefined) {

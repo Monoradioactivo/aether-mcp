@@ -1,4 +1,4 @@
-import { BudgetError, CLIENT_LIMITS, createApiClient } from "../src/api-client";
+import { BudgetError, CLIENT_LIMITS, createApiClient, describeStatus } from "../src/api-client";
 import { readConfig } from "../src/config";
 import { ENV, harness, jsonResponse } from "./helpers";
 
@@ -102,6 +102,21 @@ describe("aether mcp API client", () => {
       () => 0
     );
     await expect(open()("/apps")).rejects.toThrow("The Aether API answered with a body this server cannot read.");
+  });
+});
+
+describe("approval answers name the credential the server was reached with", () => {
+  test.each([
+    [404, "pending_approval_not_found", "The approval request was not found, or this API key did not create it.", "The approval request was not found, or this connection did not create it."],
+    [429, "too_many_approval_requests", "This API key asked for approvals too often;", "This connection asked for approvals too often;"],
+    [429, "too_many_pending_approvals", "This API key already has five requests waiting", "This connection already has five requests waiting"],
+    [429, "pending_approvals_paused", "three requests from this API key within an hour", "three requests from this connection within an hour"],
+  ])("%s %s", (status, code, key, oauth) => {
+    const viaKey = describeStatus(status, code, 600, { credential: "api_key", host: "api.example.com" });
+    const viaConnection = describeStatus(status, code, 600, { credential: "oauth", host: "the Aether API" });
+    expect(viaKey).toContain(key);
+    expect(viaConnection).toContain(oauth);
+    expect(viaConnection).not.toMatch(/api key/i);
   });
 });
 

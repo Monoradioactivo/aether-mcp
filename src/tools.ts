@@ -627,12 +627,17 @@ export const TOOLS: ToolDefinition[] = [
       },
     },
     annotations: { title: "Preview a rollback (dry run)", ...readOnly },
-    async run({ get }, args) {
+    async run({ get, credential }, args) {
       const app = stringArgument(args, "app");
       const deployment = stringArgument(args, "deployment");
       const target = args.targetRelease === undefined ? undefined : stringArgument(args, "targetRelease");
       const history = await readRollbackHistory(get, historyPath(app, deployment), target);
-      return { app: nameText(app), deployment: nameText(deployment), ...previewRollback(history, target), notice: UNTRUSTED_NOTICE };
+      return {
+        app: nameText(app),
+        deployment: nameText(deployment),
+        ...previewRollback(history, target, credential),
+        notice: UNTRUSTED_NOTICE,
+      };
     },
   },
   {
@@ -684,11 +689,11 @@ export const TOOLS: ToolDefinition[] = [
   },
 ];
 
-export function previewRollback(history: JsonObject[], targetLabel?: string): JsonObject {
+export function previewRollback(history: JsonObject[], targetLabel?: string, credential: Credential = "api_key"): JsonObject {
   const base = {
     executed: false,
     notChecked: [
-      "the deploy scope of your API key",
+      credential === "oauth" ? "the deploy scope of this connection" : "the deploy scope of your API key",
       "your releases.rollback role on the app",
       "releases published between this preview and a real rollback",
     ],
