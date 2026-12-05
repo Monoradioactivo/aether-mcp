@@ -351,7 +351,7 @@ export const TOOLS: ToolDefinition[] = [
     name: "list_apps",
     title: "List apps",
     description:
-      "List the Aether apps this API key can read and the names of their deployments. Use it first when the user has not named an app or a deployment.",
+      "List the Aether apps this server can read and the names of their deployments. Use it first when the user has not named an app or a deployment.",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
     outputSchema: {
       type: "object",
@@ -642,9 +642,9 @@ export const TOOLS: ToolDefinition[] = [
   },
   {
     name: "get_access",
-    title: "Get what the API key can do",
+    title: "Get what the credential can do",
     description:
-      "Show what the configured Aether API key can do: its scopes, when it expires and whether its release changes need an approval. Use it only when the user asks about the key or its permissions, or after a call was refused for lack of scope. No other tool needs it first, and a request to change a release does not either: a tool that changes releases checks the key itself.",
+      "Show what the credential this server uses can do: its scopes, when it expires and whether its release changes need an approval. Use it only when the user asks about that credential or its permissions, or after a call was refused for lack of scope. No other tool needs it first, and a request to change a release does not either: a tool that changes releases checks the credential itself.",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
     outputSchema: {
       type: "object",
@@ -679,7 +679,7 @@ export const TOOLS: ToolDefinition[] = [
         notice: { type: "string" },
       },
     },
-    annotations: { title: "Get what the API key can do", ...readOnly },
+    annotations: { title: "Get what the credential can do", ...readOnly },
     async run(api, _args, now) {
       return {
         ...describeAccess(await api.readAccess(), now(), api.credential, api.writeToolsServed),
