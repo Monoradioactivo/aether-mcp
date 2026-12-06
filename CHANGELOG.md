@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.2](https://github.com/Monoradioactivo/aether-mcp/compare/v0.7.1...v0.7.2) (2026-12-05)
+
+
+### Bug Fixes
+
+* **tools:** word list_apps and get_access without naming an API key ([#37](https://github.com/Monoradioactivo/aether-mcp/issues/37)) ([edb0495](https://github.com/Monoradioactivo/aether-mcp/commit/edb0495d0fc172ae3710555026229103d20ce130))
+
 ## [0.7.1](https://github.com/Monoradioactivo/aether-mcp/compare/v0.7.0...v0.7.1) (2026-12-05)
 
 
