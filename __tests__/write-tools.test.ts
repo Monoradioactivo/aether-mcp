@@ -231,7 +231,7 @@ describe("rollback_release", () => {
             mode: "url",
             url: `http://127.0.0.1:5173/approvals/${APPROVAL_ID}`,
             message:
-              "Roll back to v2 on Shop Production waits for your approval. Open the Aether dashboard to approve or reject it. The page shows the code 7K2M-9QXD.",
+              "Match code 7K2M-9QXD. Roll back to v2 on Shop Production waits for your approval. Open the Aether dashboard to approve or reject it.",
           },
         },
       },
@@ -262,6 +262,21 @@ describe("rollback_release", () => {
     );
     expect(accepted.result.structuredContent.nextStep).toMatch(/^The person opened the approval page/);
     expectNoSecrets(retry);
+  });
+
+  test("an approval without a match code gets the elicitation message without one", async () => {
+    const { h } = setup(
+      {},
+      {
+        "/v1/apps/Shop/deployments/Production/approvals": () =>
+          jsonResponse(201, approvalBody({ id: APPROVAL_ID, status: "pending" }, { matchCode: null })),
+      }
+    );
+    const first = await callWith(h, "rollback_release", ROLLBACK, {}, URL_ELICITATION_META);
+    expect(first.result.resultType).toBe("input_required");
+    expect(first.result.inputRequests.approve.params.message).toBe(
+      "Roll back to v2 on Shop Production waits for your approval. Open the Aether dashboard to approve or reject it."
+    );
   });
 
   test("the retry after an elicitation runs the dry run again so the answer carries the preview", async () => {
