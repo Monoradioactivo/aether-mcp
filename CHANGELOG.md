@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.3](https://github.com/Monoradioactivo/aether-mcp/compare/v0.7.2...v0.7.3) (2026-12-06)
+
+
+### Bug Fixes
+
+* **write-tools:** lead the approval elicitation message with the match code ([#40](https://github.com/Monoradioactivo/aether-mcp/issues/40)) ([5142db8](https://github.com/Monoradioactivo/aether-mcp/commit/5142db88128437983a1de037f60017bcc9800b02))
+
 ## [0.7.2](https://github.com/Monoradioactivo/aether-mcp/compare/v0.7.1...v0.7.2) (2026-12-05)
 
 
