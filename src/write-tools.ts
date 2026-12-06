@@ -598,7 +598,7 @@ function createWriteTool(spec: WriteSpec): ToolDefinition {
       ? approvalUrlForElicitation(approval.approvalUrl, approval.id, api.apiOrigin, api.dashboardOrigin)
       : null;
     if (url) {
-      const code = approval.matchCode ? ` The page shows the code ${approval.matchCode}.` : "";
+      const code = approval.matchCode ? `Match code ${approval.matchCode}. ` : "";
       return new InputRequired(
         {
           [ELICITATION_KEY]: {
@@ -606,9 +606,9 @@ function createWriteTool(spec: WriteSpec): ToolDefinition {
             params: {
               mode: "url",
               url,
-              message: `${spec.summary(args)} on ${nameText(stringArgument(args, "app"))} ${nameText(
+              message: `${code}${spec.summary(args)} on ${nameText(stringArgument(args, "app"))} ${nameText(
                 spec.approvalDeployment(args)
-              )} waits for your approval. Open the Aether dashboard to approve or reject it.${code}`,
+              )} waits for your approval. Open the Aether dashboard to approve or reject it.`,
             },
           },
         },
