@@ -152,7 +152,7 @@ jobs:
       contents: read
       id-token: write
     env:
-      MCP_PUBLISHER_VERSION: v1.8.16
+      MCP_PUBLISHER_VERSION: v1.8.36
       REGISTRY_URL: https://registry.modelcontextprotocol.io
     steps:
       - name: Fetch server.json at the release tag and stamp its version
