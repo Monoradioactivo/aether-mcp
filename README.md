@@ -79,7 +79,7 @@ A release, wherever a tool returns one, has `label`, `appVersion`, `description`
 
 ### list_apps
 
-Returns `apps` (each with `name` and `deployments`), `totalApps`, `truncated` and `sharedAppsOmitted`. It lists at most 50 apps with at most 20 deployments each, and keeps the answer under 4,096 bytes, setting `truncated` when it had to leave apps out. An app shared with you whose name clashes with one of your own is listed by the server under its owner's address; this tool leaves those out and counts them in `sharedAppsOmitted`.
+Returns `apps` (each with `name` and `deployments`), `totalApps`, `truncated` and `sharedAppsOmitted`. It lists at most 50 apps with at most 20 deployments each, and keeps the answer under 4,096 bytes, setting `truncated` when it had to leave apps out. An app shared with you from another workspace is named after its owner's address, as `owner@example.com:MyApp`. This tool leaves those out and counts them in `sharedAppsOmitted`, and the other tools do not accept that name.
 
 ### get_live_release
 
